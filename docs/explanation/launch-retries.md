@@ -31,9 +31,9 @@ named a capacity class, no rejection class, the spot quota had room) and whose m
 left` ends the attempt at once as `SpotUnavailable`, unless a claim of the attempt has launched or bound. SCarpenter
 then ran out of offerings in its candidate set. An `ICE` with that ending whose classes are all rejections
 (`Unsupported`, `InvalidOffering`, `Fatal`, `NotFound`) ends the attempt at once too, as a rejected spot launch
-(`SpotOnly`: `SpotRejected`; `SpotUntilExhausted`: the next attempt is on-demand), with no quota read. A Create cut short by a limit (`stopped by: maxAttempts`,
-`maxDuration`, `launchBudget`) may not have reached every offering, so the next claim goes on. An `ICE` without
-that evidence follows the rule below.
+(`SpotOnly`: `SpotRejected`; `SpotUntilExhausted`: the next attempt is on-demand), with no quota read. A Create cut
+short by a limit (`stopped by: maxAttempts`, `maxDuration`, `launchBudget`) may not have reached every offering, so
+the next claim goes on. An `ICE` without that evidence follows the rule below.
 
 Every failed launch of the attempt's NodeClaims counts toward `MAX_LAUNCH_FAILURES` (2 distinct claims). When all of
 them name the class `InsufficientCapacity` or `ZoneUnusable`, the run goes on instead, as long as SCarpenter's offered-types ConfigMap lists the SKU as available

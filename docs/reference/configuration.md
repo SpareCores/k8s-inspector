@@ -125,7 +125,7 @@ provisioning pre-launch budget passes after a failure), ends the run with the re
 ([launch retries](../explanation/launch-retries.md)) and deletes the anchor; when the attempt allowed spot and the
 reason is `LAUNCH_REJECTED`, it instead ends `LaunchFailed` and the next attempt is on-demand only
 ([spot](../explanation/spot.md)). A spot-only attempt whose ICE is a counted try ends at its first failed claim when
-SCarpenter's message says `stopped by: no candidates left`, and so does one whose classes are all cloud rejections ([spot](../explanation/spot.md#spot-capacity-modes)). A single transient failure is tolerated, but not forever: once an attempt has a launch
+SCarpenter's message says `stopped by: no candidates left`, and so does one whose classes are all cloud rejections, with the same ending ([spot](../explanation/spot.md#spot-capacity-modes)). A single transient failure is tolerated, but not forever: once an attempt has a launch
 failure, no claim is pending and `noOfferingMinutes` have passed, a run ends with the last failure's reason when
 SCarpenter's offered-types listing is readable and does not offer the SKU ([Offered types](#offered-types)); with an
 unreadable or stale listing it keeps waiting for the pre-launch budget.

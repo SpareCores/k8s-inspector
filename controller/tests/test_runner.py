@@ -3486,6 +3486,23 @@ def test_capacity_mixed_with_rejections_ends_at_once_as_a_try(h):
     assert _tries(h).count == 1
 
 
+def test_a_rejection_after_a_capacity_claim_is_still_a_try(h):
+    _spot_listing(h)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=CapacityMode.SPOT_UNTIL_EXHAUSTED)
+    h.runner.reconcile(h.name)
+    _launch_failed(
+        h, "bench-aaaaa", _classes_message("InsufficientCapacity:3").replace("no candidates left", "maxAttempts")
+    )
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    _launch_failed(h, "bench-bbbbb", _classes_message("Unsupported:6"))
+    h.runner.reconcile(h.name)
+    assert [a.outcome for a in h.run.status.attempts] == [AttemptOutcome.SPOT_UNAVAILABLE]
+    assert _tries(h).count == 1 and h.spot_tries == [("oci", "unavailable")]
+    assert not spot.State.load(h.kube).rejected("oci", SPOT_SKU, h.clock.now)
+
+
 def test_classes_of_a_summary():
     assert runner_mod._classes([_classes_message("InsufficientCapacity:2,Unsupported:1"), "no summary"]) == {
         "InsufficientCapacity",

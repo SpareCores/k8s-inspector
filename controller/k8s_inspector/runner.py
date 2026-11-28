@@ -949,9 +949,9 @@ class Runner(DbaasMixin):
         spot capacity, a spot quota with room) or a rejection (every class is one the cloud refuses the offering
         with, no quota read), and SCarpenter's Create ended with `stopped by: no candidates left`: it ran out of
         offerings in its candidate set, not at its attempt, time or budget limit (then the next claim reaches
-        offerings this one did not). Such an attempt ends at once instead of holding the
-        vendor's in-flight slot until the provisioning deadline. Never while a claim has launched or bound
-        (`launching`): that node is coming up. The message is judged before the offered listing is read."""
+        offerings this one did not). Such an attempt ends at once instead of holding the vendor's in-flight slot
+        until the provisioning deadline. Never while a claim has launched or bound (`launching`): that node is
+        coming up. The message is judged before the offered listing is read."""
         if (
             launching
             or run.spec.database
