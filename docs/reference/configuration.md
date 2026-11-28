@@ -120,7 +120,8 @@ that claim at once, with no condition, and only publishes an `InsufficientCapaci
 or newer). That message carries the last candidate's class, or none (quota headroom, no candidate), and the controller
 treats it as `ICE` (`QUOTA` for a quota class). Detection can lag up to the 300 s resync, so a 3rd or 4th ICE claim may
 be tried before the cap applies; ICE bills nothing. The controller remembers each failed NodeClaim of the attempt,
-from the condition or from that Event, in `status.launchFailures` and, at the second distinct one (or when the
+from the condition or from that Event, in `status.launchFailures` and, at the second distinct one (at the first for a spot-only attempt whose ICE is a counted try, see
+[spot](../explanation/spot.md#spot-capacity-modes), or when the
 provisioning pre-launch budget passes after a failure), ends the run with the reason of the class SCarpenter put in the last message
 ([launch retries](../explanation/launch-retries.md)) and deletes the anchor; when the attempt allowed spot and the
 reason is `LAUNCH_REJECTED`, it instead ends `LaunchFailed` and the next attempt is on-demand only
