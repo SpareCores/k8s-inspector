@@ -27,9 +27,10 @@ Phases:
   kept in `status.launchFailures`) or the provisioning deadline: the reason comes from the class SCarpenter put
   in the NodeClaim message (`launch.reason_of_class`). A temporary reason (`launch.TEMPORARY`) deletes the run
   without a record (`_defer_launch`); otherwise remaining tasks end `-1 SCARPENTER_*`, Failed. An ICE of a
-  spot-only attempt (`SpotUntilExhausted`, `SpotOnly`) is a try instead (`_spot_unavailable`), and its first
-  launch failure that is evidence of no capacity ends the attempt at once (`_first_failure_is_spot_try`):
-  attempt `SpotUnavailable`, tasks left Pending, Failed.
+  spot-only attempt (`SpotUntilExhausted`, `SpotOnly`) is a try instead (`_spot_unavailable`). An ICE that is
+  evidence of no capacity and says `stopped by: no candidates left` (SCarpenter ran out of offerings, not out of
+  attempts or time) ends the attempt at once, unless a claim has launched (`_ice_ends_spot_attempt`): attempt
+  `SpotUnavailable`, tasks left Pending, Failed.
 - Running: no step in flight -> prechecks (`-3`), vLLM ladder failures, next step (`steps.probe_step` first,
   which always contains `lscpu`, then `steps.next_step`): sign URLs into the Secret, heartbeat, create the Pod.
   Step Pod finished -> `pods.classify`, `storage.finish_task`, a `flush` Pod (max 2) while uploads are
@@ -296,6 +297,7 @@ QUOTA_FACT_KEYS = (
     "regions",
 )  # `regions`: per-region headroom, when SCarpenter lists it
 NO_QUOTA_HEADROOM = "no candidate offering had quota headroom"  # SCarpenter: every candidate was over quota
+STOPPED_BY_NO_CANDIDATES = "stopped by: no candidates left"  # SCarpenter: not cut short by a limit
 CLASSES_SUMMARY = re.compile(r"classes: ([^;]*)")  # `classes: Unsupported:3,InsufficientCapacity:1`
 CAPACITY_CLASSES = ("InsufficientCapacity", "ZoneUnusable")
 REJECTION_CLASSES = ("Unsupported", "InvalidOffering", "Fatal", "NotFound")  # the cloud refuses the offering itself
@@ -930,26 +932,38 @@ class Runner(DbaasMixin):
         )
 
     def _spot_facts(self, run: BenchmarkRun, message: str):
-        """What `_spot_unavailable` judges an error by: SCarpenter's offered listing, the spot quota group of the
-        SKU, the confined regions, the attempt's launch error messages, its `_tried` summary and `_classes`."""
+        """The attempt's launch error messages, their `_tried` summary and `_classes`."""
+        messages = [f.message for f in run.status.launch_failures] + [message]
+        return messages, _tried(run.status.launch_failures, message), _classes(messages)
+
+    def _spot_quota(self, run: BenchmarkRun):
+        """SCarpenter's offered listing, the spot quota group of the SKU and the regions the run is confined to."""
         offered = planner.read_offered(self.kube, self._cfg(), run.spec.vendor, self._now())
         entry = offered.entries.get(run.spec.sku) if offered else None
         group = (entry["quotas"].get(CapacityType.SPOT) or []) if entry else []
-        messages = [f.message for f in run.status.launch_failures] + [message]
-        tried = _tried(run.status.launch_failures, message)
-        return offered, group, tuple(run.spec.regions), messages, tried, _classes(messages)
+        return offered, group, tuple(run.spec.regions)
 
-    def _first_failure_is_spot_try(self, run: BenchmarkRun, live: dict[str, dict], message: str) -> bool:
-        """The ICE `message` of a spot-only attempt is already what `_spot_unavailable` counts as a try: evidence of
-        no spot capacity (see there), no rejection and a spot quota with room. SCarpenter has then tried every
-        offering of the confined regions and zones itself, so a second NodeClaim would only repeat it and the attempt
-        ends at once instead of holding the vendor's in-flight slot until the provisioning deadline."""
-        if run.spec.database or not self._spot_only_attempt(run, live) or launch.reason_of_error(message) != "ICE":
+    def _ice_ends_spot_attempt(self, run: BenchmarkRun, live: dict[str, dict], message: str, launching: bool) -> bool:
+        """The latest ICE of a spot-only attempt is already what `_spot_unavailable` counts as a try (evidence of no
+        spot capacity, no rejection, a spot quota with room), and SCarpenter's Create ended with `stopped by: no
+        candidates left`: it ran out of offerings in its candidate set, not at its attempt, time or budget limit
+        (then the next claim reaches offerings this one did not). Such an attempt ends at once instead of holding the
+        vendor's in-flight slot until the provisioning deadline. Never while a claim has launched or bound
+        (`launching`): that node is coming up. The message is judged before the offered listing is read."""
+        if (
+            launching
+            or run.spec.database
+            or launch.reason_of_error(message) != "ICE"
+            or STOPPED_BY_NO_CANDIDATES not in message
+        ):
             return False
-        _, group, regions, messages, tried, classes = self._spot_facts(run, message)
-        if (classes and classes <= set(REJECTION_CLASSES)) or NO_QUOTA_HEADROOM in message:
+        if not self._spot_only_attempt(run, live) or NO_QUOTA_HEADROOM in message:
             return False
-        return not spot.quota_busy(group, regions) and _spot_try_evidence("ICE", tried, classes, messages)
+        messages, tried, classes = self._spot_facts(run, message)
+        if (classes and classes <= set(REJECTION_CLASSES)) or not _spot_try_evidence("ICE", tried, classes, messages):
+            return False
+        _, group, regions = self._spot_quota(run)
+        return not spot.quota_busy(group, regions)
 
     def _spot_unavailable(self, run: BenchmarkRun, live: dict[str, dict], message: str) -> bool:
         """A spot-only attempt (`SpotUntilExhausted` before the SKU is exhausted, `SpotOnly`) that ended without a node
@@ -965,7 +979,8 @@ class Runner(DbaasMixin):
         reason = launch.reason_of_error(message)
         if not self._spot_only_attempt(run, live):
             return False
-        offered, group, regions, messages, tried, classes = self._spot_facts(run, message)
+        offered, group, regions = self._spot_quota(run)
+        messages, tried, classes = self._spot_facts(run, message)
         if reason == "ICE" and classes and classes <= set(REJECTION_CLASSES):
             # SCarpenter words every failed Create as insufficient capacity, but the cloud refused the offering
             # itself (Unsupported, ...): spot is impossible for the SKU, not short of capacity.
@@ -1269,8 +1284,9 @@ class Runner(DbaasMixin):
         run = self._record_launch_attempts(run, [_meta(c)["name"] for c in claims], failures)
         if error is None and failures:
             last = self._launch_error(failures[-1].message)
-            if self._launch_failures_exhausted(run, cfg, anchor, failures) or self._first_failure_is_spot_try(
-                run, live, last
+            launching = bound or any(_is_true(c, "Launched") for c in claims)
+            if self._launch_failures_exhausted(run, cfg, anchor, failures) or self._ice_ends_spot_attempt(
+                run, live, last, launching
             ):
                 error = last
         reclaims = run.status.spot_reclaims

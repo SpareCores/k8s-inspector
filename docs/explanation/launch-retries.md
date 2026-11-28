@@ -25,11 +25,13 @@ failure. A run whose NodeClaims never launch within the pre-launch budget (`prov
 is `ICE` (Karpenter keeps replacing claims that never launched, which is capacity or quota); after launch failures it
 ends with the reason of the last one.
 
-The exception is a spot-only attempt (`SpotUntilExhausted` before the SKU is exhausted, `SpotOnly`) of a server run: its
-first `ICE` launch failure that is a counted try ([spot](spot.md#spot-capacity-modes): SCarpenter tried offerings or
-named a capacity class, no rejection class, the spot quota had room) ends the attempt at once as `SpotUnavailable`.
-SCarpenter has then tried every offering of the confined regions and zones, and a second claim would only repeat it.
-An `ICE` without that evidence follows the rule below.
+The exception is a spot-only attempt (`SpotUntilExhausted` before the SKU is exhausted, `SpotOnly`) of a server run:
+an `ICE` launch failure that is a counted try ([spot](spot.md#spot-capacity-modes): SCarpenter tried offerings or
+named a capacity class, no rejection class, the spot quota had room) and whose message says `stopped by: no candidates
+left` ends the attempt at once as `SpotUnavailable`, unless a claim of the attempt has launched or bound. SCarpenter
+then ran out of offerings in its candidate set. A Create cut short by a limit (`stopped by: maxAttempts`,
+`maxDuration`, `launchBudget`) may not have reached every offering, so the next claim goes on. An `ICE` without
+that evidence follows the rule below.
 
 Every failed launch of the attempt's NodeClaims counts toward `MAX_LAUNCH_FAILURES` (2 distinct claims). When all of
 them name the class `InsufficientCapacity` or `ZoneUnusable`, the run goes on instead, as long as SCarpenter's offered-types ConfigMap lists the SKU as available
