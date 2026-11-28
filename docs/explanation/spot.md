@@ -88,7 +88,9 @@ vendor settings keep a run on spot ([configuration](../reference/configuration.m
 A **try** is a spot-only attempt launched while the spot quota had room that found no spot capacity in any region or
 zone. A launch failure with that evidence, whose Create ended with `stopped by: no candidates left`, ends the
 attempt at once (no second NodeClaim, no wait for the provisioning budget), so the planner can use the freed
-in-flight slot for the next SKU. It ends the run as `SpotUnavailable`: no task started, so no task result or `-1`
+in-flight slot for the next SKU. So does a launch failure with that ending whose classes are all rejections
+(`Unsupported`, ...): the cloud refuses every spot offering, and the attempt ends as a rejected spot launch (below).
+A try ends the run as `SpotUnavailable`: no task started, so no task result or `-1`
 is written, nothing is published for the tasks and Keeper still sees them as due; the only trace is the attempt in the run's
 [record](../reference/run-records.md). A rejected spot launch under `SpotOnly` ends the run the same way (`SpotRejected`) and keeps the SKU out of planning for
 30 days; under `SpotUntilExhausted` it sends the next attempt to on-demand, as in `SpotFirst`. A busy spot quota is not a try (autoPlan waits for quota, item 8 above), nor is a

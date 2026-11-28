@@ -30,7 +30,8 @@ Phases:
   spot-only attempt (`SpotUntilExhausted`, `SpotOnly`) is a try instead (`_spot_unavailable`). An ICE that is
   evidence of no capacity and says `stopped by: no candidates left` (SCarpenter ran out of offerings, not out of
   attempts or time) ends the attempt at once, unless a claim has launched (`_ice_ends_spot_attempt`): attempt
-  `SpotUnavailable`, tasks left Pending, Failed.
+  `SpotUnavailable` (`SpotRejected` or on-demand next when every class is a cloud rejection), tasks left
+  Pending, Failed.
 - Running: no step in flight -> prechecks (`-3`), vLLM ladder failures, next step (`steps.probe_step` first,
   which always contains `lscpu`, then `steps.next_step`): sign URLs into the Secret, heartbeat, create the Pod.
   Step Pod finished -> `pods.classify`, `storage.finish_task`, a `flush` Pod (max 2) while uploads are
@@ -945,11 +946,12 @@ class Runner(DbaasMixin):
 
     def _ice_ends_spot_attempt(self, run: BenchmarkRun, live: dict[str, dict], message: str, launching: bool) -> bool:
         """The latest ICE of a spot-only attempt is already what `_spot_unavailable` counts as a try (evidence of no
-        spot capacity, no rejection, a spot quota with room), and SCarpenter's Create ended with `stopped by: no
-        candidates left`: it ran out of offerings in its candidate set, not at its attempt, time or budget limit
-        (then the next claim reaches offerings this one did not). Such an attempt ends at once instead of holding the
-        vendor's in-flight slot until the provisioning deadline. Never while a claim has launched or bound
-        (`launching`): that node is coming up. The message is judged before the offered listing is read."""
+        spot capacity, a spot quota with room) or a rejection (every class is one the cloud refuses the offering
+        with, no quota read), and SCarpenter's Create ended with `stopped by: no candidates left`: it ran out of
+        offerings in its candidate set, not at its attempt, time or budget limit (then the next claim reaches
+        offerings this one did not). Such an attempt ends at once instead of holding the vendor's in-flight slot
+        until the provisioning deadline. Never while a claim has launched or bound (`launching`): that node is
+        coming up. The message is judged before the offered listing is read."""
         if (
             launching
             or run.spec.database
@@ -960,7 +962,9 @@ class Runner(DbaasMixin):
         if not self._spot_only_attempt(run, live) or NO_QUOTA_HEADROOM in message:
             return False
         messages, tried, classes = self._spot_facts(run, message)
-        if (classes and classes <= set(REJECTION_CLASSES)) or not _spot_try_evidence("ICE", tried, classes, messages):
+        if classes and classes <= set(REJECTION_CLASSES):
+            return True  # the cloud refuses every offering: `_spot_unavailable` records the rejection
+        if not _spot_try_evidence("ICE", tried, classes, messages):
             return False
         _, group, regions = self._spot_quota(run)
         return not spot.quota_busy(group, regions)
