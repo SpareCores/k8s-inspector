@@ -294,6 +294,23 @@ def test_exhausted_needs_patience_and_coverage():
     assert spot.is_exhausted(full, shorter, start + timedelta(days=7))
 
 
+def test_without_patience_exhaustion_is_coverage_only():
+    now = MONDAY + timedelta(days=1)  # no age requirement
+    coverage_only = Settings(spot=SpotSettings(patience_days=0))
+    assert spot.is_exhausted(week_of_tries(MONDAY, 56), coverage_only, MONDAY)
+    assert not spot.is_exhausted(week_of_tries(MONDAY, 55), coverage_only, now)
+    assert not spot.is_exhausted(week_of_tries(MONDAY, 55), coverage_only, MONDAY + timedelta(days=20))
+
+
+def test_without_patience_tries_are_forgotten_after_the_ttl():
+    coverage_only = Settings(spot=SpotSettings(patience_days=0))
+    kube = FakeKube()
+    spot.record_try(kube, "oci", "VM.X", NOW, coverage_only)
+    state = spot.State.load(kube)
+    assert state.tries("oci", "VM.X", coverage_only, NOW + spot.TRIES_TTL)
+    assert state.tries("oci", "VM.X", coverage_only, NOW + spot.TRIES_TTL + timedelta(seconds=1)) is None
+
+
 def test_try_due_targets_slots_not_tried_yet():
     assert spot.try_due(None, S, MONDAY)
     tries = tries_of(MONDAY)

@@ -79,8 +79,8 @@ vendor settings keep a run on spot ([configuration](../reference/configuration.m
 
 - `SpotOnly`: the anchor allows `spot` only, on every attempt. SKUs that cannot run on spot are not planned. An
   attempt that finds no spot capacity ends the run without results and the SKU is tried again in a later slot.
-- `SpotUntilExhausted`: the same, until the SKU is exhausted: `patienceDays` (14) have passed since its first try
-  and its tries covered `coverage` percent (100) of the week's `slotHours` (3) hour slots, so that time-of-week
+- `SpotUntilExhausted`: the same, until the SKU is exhausted: `patienceDays` (14; 0 for no age requirement) have
+  passed since its first try and its tries covered `coverage` percent (100) of the week's `slotHours` (3) hour slots, so that time-of-week
   patterns of spot availability were given a chance. Then it behaves like `SpotFirst`. On-demand is allowed at once
   when spot is impossible for the SKU (no spot offering, or the spot quota can never fit one instance) and after
   `maxSpotAttempts` interruptions.

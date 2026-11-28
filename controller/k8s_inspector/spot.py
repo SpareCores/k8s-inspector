@@ -209,12 +209,14 @@ def record_interruption(kube: Kube, vendor: str, sku: str, now: datetime) -> Non
 # the first and last try, the number of tries and the set of slots they fell in. A SKU is retried only in a slot it
 # has not tried yet, and is exhausted when the first try is `patience_days` old and the tries cover `coverage` percent
 # of the slots. The value is forgotten when the last try is older than twice `patience_days` (read as no tries and
-# replaced by the next write) and when a spot node launches.
+# replaced by the next write) and when a spot node launches. With `patience_days` 0 the age is no requirement and the
+# value expires after `TRIES_TTL` instead.
 
 TRIES_PREFIX = "tries--"
 REJECTED_PREFIX = "rejected--"
 REJECTED_TTL = timedelta(days=30)  # a SKU whose spot launch was rejected is not planned under SpotOnly this long
 FULL_WEEK_PACE = timedelta(days=1)  # once every slot has a try, a SKU is due at most this often
+TRIES_TTL = timedelta(days=28)  # with `patience_days` 0: tries whose last one is older are forgotten
 CONFIDENCE = 0.95  # of the upper bound `unavailable_bound` reports
 
 Slot = tuple[int, int]  # (UTC weekday, hour // slot_hours)
@@ -243,7 +245,7 @@ def _slot(time: datetime, settings: Settings) -> Slot:
 
 def _parse_tries(raw: str | None, settings: Settings, now: datetime) -> Tries | None:
     """The stored value; None when there is none, it is damaged, was made with another `slot_hours`, or its last try
-    is older than twice `patience_days`."""
+    is older than twice `patience_days` (`TRIES_TTL` when that is 0)."""
     if not raw:
         return None
     try:
@@ -257,7 +259,9 @@ def _parse_tries(raw: str | None, settings: Settings, now: datetime) -> Tries | 
         same_slots = doc["slot_hours"] == settings.spot.slot_hours
     except KeyError, ValueError, TypeError:
         return None
-    expired = now - tries.last > timedelta(days=2 * settings.spot.patience_days)
+    expired = now - tries.last > (
+        TRIES_TTL if settings.spot.patience_days == 0 else timedelta(days=2 * settings.spot.patience_days)
+    )
     return None if expired or not same_slots else tries
 
 
@@ -321,7 +325,8 @@ def describe_tries(sku: str, tries: Tries, settings: Settings) -> str:
 
 
 def is_exhausted(tries: Tries | None, settings: Settings, now: datetime) -> bool:
-    """The first counted try is `patience_days` old and counted tries fell in `coverage` percent of the week's slots."""
+    """The first counted try is `patience_days` old (0: any age) and counted tries fell in `coverage` percent of the
+    week's slots."""
     if not tries:
         return False
     old_enough = now - tries.first >= timedelta(days=settings.spot.patience_days)
@@ -395,8 +400,8 @@ def planning_skip(
     - `SpotOnly`: skipped when spot is impossible, its spot launch was rejected (`record_rejected`), its due tasks do
       not allow spot or it is quarantined: it never runs on-demand.
     - `SpotUntilExhausted`: skipped while spot is possible, the SKU is not exhausted and the current slot is one it
-      has tried already (`try_due`). Where on-demand is allowed at once (spot impossible, quarantined, tasks that do
-      not allow spot) or the SKU is exhausted, the run is planned like a `SpotFirst` one."""
+      has tried already (`try_due`). Where on-demand is allowed at once (spot impossible,
+      quarantined, tasks that do not allow spot) or the SKU is exhausted, the run is planned like a `SpotFirst` one."""
     mode = settings.vendors[vendor].capacity
     if state is None or mode not in (CapacityMode.SPOT_ONLY, CapacityMode.SPOT_UNTIL_EXHAUSTED):
         return None

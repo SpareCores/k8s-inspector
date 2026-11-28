@@ -331,10 +331,11 @@ def test_spot_capacity_modes_and_the_until_exhausted_settings():
     assert settings.vendors["b"].capacity == CapacityMode.SPOT_ONLY
     spot = parse_settings({}).spot
     assert (spot.patience_days, spot.coverage, spot.slot_hours) == (14, 100, 3)
+    assert parse_settings({"spot": {"patienceDays": 0}}).spot.patience_days == 0  # coverage alone decides
 
 
 @pytest.mark.parametrize(
-    "key,value", [("coverage", 0), ("coverage", 101), ("slotHours", 0), ("slotHours", 25), ("patienceDays", 0)]
+    "key,value", [("coverage", 0), ("coverage", 101), ("slotHours", 0), ("slotHours", 25), ("patienceDays", -1)]
 )
 def test_bad_until_exhausted_settings_are_refused(key, value):
     with pytest.raises(ValueError):
