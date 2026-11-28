@@ -1955,36 +1955,14 @@ def test_spot_until_exhausted_waits_for_an_untried_slot(kube, keeper_skus):
     assert plan_wet(kube, keeper_skus, cfg) == ["s"]
 
 
-def coverage_only_config() -> Config:
+@pytest.mark.offered
+def test_without_patience_a_sku_that_tried_the_slot_is_not_planned_below_coverage(kube, keeper_skus):
+    keeper_skus["oci"] = {"a": {}, "b": {}}
+    publish_offered(kube, offered_configmap({"a": spot_entry(quota()), "b": spot_entry(quota())}))
     cfg = auto_config(max_in_flight=5, capacity=CapacityMode.SPOT_UNTIL_EXHAUSTED)
-    return replace(cfg, settings=replace(cfg.settings, spot=SpotSettings(patience_days=0)))
-
-
-@pytest.mark.offered
-def test_without_patience_a_sku_that_tried_the_slot_is_planned_after_those_that_did_not(kube, keeper_skus):
-    keeper_skus["oci"] = {"a": {}, "b": {}}
-    publish_offered(kube, offered_configmap({"a": spot_entry(quota()), "b": spot_entry(quota())}))
-    cfg = coverage_only_config()
-    spot.record_try(kube, "oci", "a", datetime.now(UTC), cfg.settings)  # the first in start order tried this slot
-    assert plan_wet(kube, keeper_skus, cfg) == ["b", "a"]  # a is still planned, there is room
-
-
-@pytest.mark.offered
-def test_without_patience_the_sku_that_tried_the_slot_waits_for_room(kube, keeper_skus):
-    keeper_skus["oci"] = {"a": {}, "b": {}}
-    publish_offered(kube, offered_configmap({"a": spot_entry(quota()), "b": spot_entry(quota())}))
-    cfg = coverage_only_config()
+    cfg = replace(cfg, settings=replace(cfg.settings, spot=SpotSettings(patience_days=0)))
     spot.record_try(kube, "oci", "a", datetime.now(UTC), cfg.settings)
-    assert plan_wet(
-        kube,
-        keeper_skus,
-        replace(
-            cfg,
-            settings=replace(
-                cfg.settings, vendors={"oci": replace(cfg.settings.vendors["oci"], max_new_runs_per_cycle=1)}
-            ),
-        ),
-    ) == ["b"]
+    assert plan_wet(kube, keeper_skus, cfg) == ["b"]
 
 
 @pytest.mark.offered

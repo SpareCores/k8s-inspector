@@ -374,13 +374,12 @@ cannot be written is not counted (the usual launch deferral applies instead), so
 
 - A SKU is **due** for planning in a slot with no try. When every slot of the week has a try, a SKU is due once a day.
   A SKU that stays unavailable therefore costs one run, one run record and up to the provisioning wait per day
-  under `SpotOnly`, and until its patience is over under `SpotUntilExhausted`. With `patienceDays: 0` the planner
-  does not hold a `SpotUntilExhausted` SKU back: it orders SKUs with no try in the current slot before SKUs that
-  have one, within its usual order, and still plans the latter when there is room.
+  under `SpotOnly`, and until its patience is over under `SpotUntilExhausted`. With `patienceDays: 0` the exit to
+  on-demand is reaching `coverage` alone, and tries are still made only in slots not tried yet.
 - A SKU is **exhausted** (`SpotUntilExhausted` only; `SpotOnly` never is) when its first counted try is at least
   `patienceDays` old (with 0, coverage alone decides) and counted tries fell in at least `coverage` percent of the week's slots. It stays exhausted
   (its runs may use on-demand) while its value exists: that is until a spot node launches or its last try is older
-  than twice `patienceDays`, after which spot is tried afresh.
+  than twice `patienceDays` (28 days when 0), after which spot is tried afresh.
 
 Each counted try logs one line, for example `x8i.96xlarge: 41/56 slots tried, spot available <7% (95%)`: the share of
 tries that would find spot is below the bound with 95% confidence (`1 - 0.05^(1/n)` for `n` failed tries). The

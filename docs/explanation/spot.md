@@ -93,7 +93,7 @@ is written, nothing is published for the tasks and Keeper still sees them as due
 [record](../reference/run-records.md). A rejected spot launch under `SpotOnly` ends the run the same way (`SpotRejected`) and keeps the SKU out of planning for
 30 days; under `SpotUntilExhausted` it sends the next attempt to on-demand, as in `SpotFirst`. A busy spot quota is not a try (autoPlan waits for quota, item 8 above), nor is a
 quota refusal at launch. After a try the planner offers the SKU again only in a slot it has not tried, so tries spread
-over the week; with `patienceDays: 0` it plans SKUs that have not tried the current slot first and the others after them. A spot node that launches clears the SKU's tries. A quarantined SKU is not planned under `SpotOnly`
+over the week. A spot node that launches clears the SKU's tries. A quarantined SKU is not planned under `SpotOnly`
 (it never runs on-demand); under `SpotUntilExhausted` it starts on-demand as in `SpotFirst`.
 
 ## Per-vendor policy

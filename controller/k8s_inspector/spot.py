@@ -209,9 +209,8 @@ def record_interruption(kube: Kube, vendor: str, sku: str, now: datetime) -> Non
 # the first and last try, the number of tries and the set of slots they fell in. A SKU is retried only in a slot it
 # has not tried yet, and is exhausted when the first try is `patience_days` old and the tries cover `coverage` percent
 # of the slots. The value is forgotten when the last try is older than twice `patience_days` (read as no tries and
-# replaced by the next write) and when a spot node launches. With `patience_days` 0 the age is no requirement, the
-# value expires after `TRIES_TTL` and a SKU that has tried the current slot is only planned after those that have not
-# (`slot_tried`) instead of being held back (`try_due`).
+# replaced by the next write) and when a spot node launches. With `patience_days` 0 the age is no requirement and the
+# value expires after `TRIES_TTL` instead.
 
 TRIES_PREFIX = "tries--"
 REJECTED_PREFIX = "rejected--"
@@ -335,11 +334,6 @@ def is_exhausted(tries: Tries | None, settings: Settings, now: datetime) -> bool
     return old_enough and covered
 
 
-def slot_tried(tries: Tries | None, settings: Settings, now: datetime) -> bool:
-    """The SKU is not exhausted and has tried the current slot already."""
-    return bool(tries) and not is_exhausted(tries, settings, now) and _slot(now, settings) in tries.slots
-
-
 def try_due(tries: Tries | None, settings: Settings, now: datetime) -> bool:
     """The SKU is offered for planning: the current slot is one it has not tried yet. Once every slot of the week has a
     try, a SKU is due once a day (`FULL_WEEK_PACE`): that is the churn of a SKU that stays unavailable and is not
@@ -406,7 +400,7 @@ def planning_skip(
     - `SpotOnly`: skipped when spot is impossible, its spot launch was rejected (`record_rejected`), its due tasks do
       not allow spot or it is quarantined: it never runs on-demand.
     - `SpotUntilExhausted`: skipped while spot is possible, the SKU is not exhausted and the current slot is one it
-      has tried already (`try_due`; not with `patience_days` 0). Where on-demand is allowed at once (spot impossible,
+      has tried already (`try_due`). Where on-demand is allowed at once (spot impossible,
       quarantined, tasks that do not allow spot) or the SKU is exhausted, the run is planned like a `SpotFirst` one."""
     mode = settings.vendors[vendor].capacity
     if state is None or mode not in (CapacityMode.SPOT_ONLY, CapacityMode.SPOT_UNTIL_EXHAUSTED):
@@ -432,6 +426,4 @@ def planning_skip(
             _announced.add((vendor, sku, tries.first))
             log.info("%s: exhausted, on-demand allowed", describe_tries(sku, tries, settings))
         return None
-    if settings.spot.patience_days == 0 or try_due(tries, settings, now):  # 0: the planner only orders by `slot_tried`
-        return None
-    return "spot was tried in this slot"
+    return None if try_due(tries, settings, now) else "spot was tried in this slot"
