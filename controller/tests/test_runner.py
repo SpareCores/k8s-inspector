@@ -3442,6 +3442,50 @@ def test_capacity_mixed_with_rejections_is_a_try(h, classes):
     assert not spot.State.load(h.kube).rejected("oci", SPOT_SKU, h.clock.now)
 
 
+def _spot_ice_ends_at_once(h, mode, message):
+    """One failed claim with `message` on a spot-only attempt, no provisioning deadline in sight."""
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=mode)
+    h.runner.reconcile(h.name)
+    _launch_failed(h, "bench-aaaaa", message)
+    h.runner.reconcile(h.name)
+
+
+def test_a_spot_until_exhausted_attempt_the_cloud_refuses_ends_at_once(h):
+    _spot_listing(h)
+    _spot_ice_ends_at_once(h, CapacityMode.SPOT_UNTIL_EXHAUSTED, _classes_message("Unsupported:6"))
+    assert [a.outcome for a in h.run.status.attempts] == [AttemptOutcome.LAUNCH_FAILED]
+    assert h.run.status.phase == RunPhase.PENDING
+    h.runner.reconcile(h.name)
+    assert _capacity_types(h, 2) == ["on-demand"]
+    assert _tries(h) is None and h.spot_tries == []
+
+
+def test_a_spot_only_attempt_the_cloud_refuses_ends_at_once(h):
+    _spot_listing(h)
+    _spot_ice_ends_at_once(h, CapacityMode.SPOT_ONLY, _classes_message("Unsupported:6"))
+    assert [a.outcome for a in h.run.status.attempts] == [AttemptOutcome.SPOT_REJECTED]
+    assert spot.State.load(h.kube).rejected("oci", SPOT_SKU, h.clock.now)
+    assert _tries(h) is None and h.spot_tries == []
+
+
+def test_a_rejection_without_stopped_by_no_candidates_keeps_waiting(h):
+    _spot_listing(h)
+    message = _classes_message("Unsupported:6").replace("; stopped by: no candidates left", "; stopped by: maxAttempts")
+    _spot_ice_ends_at_once(h, CapacityMode.SPOT_UNTIL_EXHAUSTED, message)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    assert [a.outcome for a in h.run.status.attempts] == [None]
+
+
+def test_capacity_mixed_with_rejections_ends_at_once_as_a_try(h):
+    _spot_listing(h)
+    _spot_ice_ends_at_once(
+        h, CapacityMode.SPOT_ONLY, _classes_message("InsufficientCapacity:2,Unsupported:1", "InsufficientCapacity (X)")
+    )
+    assert [a.outcome for a in h.run.status.attempts] == [AttemptOutcome.SPOT_UNAVAILABLE]
+    assert _tries(h).count == 1
+
+
 def test_classes_of_a_summary():
     assert runner_mod._classes([_classes_message("InsufficientCapacity:2,Unsupported:1"), "no summary"]) == {
         "InsufficientCapacity",
