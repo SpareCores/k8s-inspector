@@ -3164,6 +3164,66 @@ def test_a_spot_only_attempt_without_capacity_ends_as_a_try_with_no_task_results
     assert record.run == h.run.spec.run_id
 
 
+def test_a_spot_only_attempt_whose_first_nodeclaim_fails_with_an_all_zones_ice_ends_at_once(h):
+    _spot_listing(h)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=CapacityMode.SPOT_UNTIL_EXHAUSTED)
+    h.runner.reconcile(h.name)
+    _launch_failed(h, "bench-aaaaa", ICE_MESSAGE)
+    h.runner.reconcile(h.name)  # no second claim, no provisioning deadline
+    assert h.run.status.phase == RunPhase.FAILED
+    assert [a.outcome for a in h.run.status.attempts] == [AttemptOutcome.SPOT_UNAVAILABLE]
+    assert [(t.state, t.exit_code) for t in h.run.status.tasks] == [(TaskState.PENDING, None)]
+    assert _tries(h).count == 1 and h.spot_tries == [("oci", "unavailable")]
+
+
+def test_a_spot_only_ice_cut_short_by_a_limit_keeps_waiting(h):
+    _spot_listing(h)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=CapacityMode.SPOT_ONLY)
+    h.runner.reconcile(h.name)
+    _launch_failed(h, "bench-aaaaa", ICE_MESSAGE.replace("no candidates left", "maxAttempts"))
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    assert _tries(h) is None and h.spot_tries == []
+
+
+def test_a_spot_only_attempt_with_a_launched_claim_is_not_ended_by_an_ice(h):
+    _spot_listing(h)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=CapacityMode.SPOT_UNTIL_EXHAUSTED)
+    h.runner.reconcile(h.name)
+    h.cluster.fail_launch(h.kube.get("pod", f"{h.name}-a1"), "launched", name="bench-bbbbb", status="True")
+    _launch_failed(h, "bench-aaaaa", ICE_MESSAGE)
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    assert _tries(h) is None
+
+
+@pytest.mark.parametrize("capacity", [CapacityMode.ON_DEMAND, CapacityMode.SPOT_FIRST])
+def test_an_ice_launch_failure_of_an_attempt_that_is_not_spot_only_keeps_waiting(h, capacity):
+    _spot_listing(h)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=capacity)
+    h.runner.reconcile(h.name)
+    _launch_failed(h, "bench-aaaaa", ICE_MESSAGE)
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    assert [a.outcome for a in h.run.status.attempts] == [None]
+    assert _tries(h) is None
+
+
+def test_a_launch_failure_of_a_spot_only_attempt_with_a_busy_quota_keeps_waiting(h):
+    _spot_listing(h, headroom=10)
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"], capacity=CapacityMode.SPOT_ONLY)
+    h.runner.reconcile(h.name)
+    _launch_failed(h, "bench-aaaaa", ICE_MESSAGE)
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+    assert _tries(h) is None and h.spot_tries == []
+
+
 def test_the_run_json_of_a_try_has_the_errors_the_tried_counts_the_regions_and_the_quota(h):
     regions = [{"region": "r1", "limit": 100, "headroom": 90}, {"region": "r2", "limit": 100, "headroom": 70}]
     _spot_listing(h, regions=regions)
