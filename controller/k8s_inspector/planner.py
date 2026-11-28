@@ -982,6 +982,13 @@ def plan_cycle(
             markets = popularity_cache.markets(vendor)
             scores = popularity.rank(vendor, list(ready), markets, _started_skus(vendor, runs, metas))
             ready = dict(sorted(ready.items(), key=lambda item: scores[item[0]].key))
+        if settings.spot.patience_days == 0 and settings.vendors[vendor].capacity == CapacityMode.SPOT_UNTIL_EXHAUSTED:
+            # SKUs that have not tried the current slot first (stable: the rank above stays within each group)
+            tried = {
+                sku: spot.slot_tried(spot_state.tries(vendor, sku, settings, aware_now), settings, aware_now)
+                for sku in ready
+            }
+            ready = dict(sorted(ready.items(), key=lambda item: tried[item[0]]))
         order = list(ready)
         estimates: dict[str, float] = {}  # price estimates of the runs created in this cycle
         created = 0

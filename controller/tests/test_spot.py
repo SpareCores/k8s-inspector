@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -294,6 +295,31 @@ def test_exhausted_needs_patience_and_coverage():
     assert spot.is_exhausted(full, shorter, start + timedelta(days=7))
 
 
+def test_without_patience_exhaustion_is_coverage_only():
+    now = MONDAY + timedelta(days=1)  # no age requirement
+    coverage_only = Settings(spot=SpotSettings(patience_days=0))
+    assert spot.is_exhausted(week_of_tries(MONDAY, 56), coverage_only, MONDAY)
+    assert not spot.is_exhausted(week_of_tries(MONDAY, 55), coverage_only, now)
+    assert not spot.is_exhausted(week_of_tries(MONDAY, 55), coverage_only, MONDAY + timedelta(days=20))
+
+
+def test_without_patience_tries_are_forgotten_after_the_ttl():
+    coverage_only = Settings(spot=SpotSettings(patience_days=0))
+    kube = FakeKube()
+    spot.record_try(kube, "oci", "VM.X", NOW, coverage_only)
+    state = spot.State.load(kube)
+    assert state.tries("oci", "VM.X", coverage_only, NOW + spot.TRIES_TTL)
+    assert state.tries("oci", "VM.X", coverage_only, NOW + spot.TRIES_TTL + timedelta(seconds=1)) is None
+
+
+def test_slot_tried_is_the_soft_preference_of_the_planner():
+    tries = tries_of(MONDAY)
+    assert not spot.slot_tried(None, S, MONDAY)
+    assert spot.slot_tried(tries, S, MONDAY + timedelta(hours=2))
+    assert not spot.slot_tried(tries, S, MONDAY + timedelta(hours=3))
+    assert not spot.slot_tried(week_of_tries(MONDAY), Settings(spot=SpotSettings(patience_days=0)), MONDAY)  # exhausted
+
+
 def test_try_due_targets_slots_not_tried_yet():
     assert spot.try_due(None, S, MONDAY)
     tries = tries_of(MONDAY)
@@ -399,6 +425,13 @@ def test_planning_skip_of_spot_only():
     kube = FakeKube()
     spot.record_rejected(kube, "oci", "VM.X", NOW - timedelta(days=1))
     assert skip(mode, spot.State.load(kube)) == "its spot launch was rejected"
+
+
+def test_planning_skip_without_patience_does_not_hold_back_a_tried_slot():
+    kube = FakeKube()
+    coverage_only = replace(vendors(CapacityMode.SPOT_UNTIL_EXHAUSTED), spot=SpotSettings(patience_days=0))
+    spot.record_try(kube, "oci", "VM.X", NOW, coverage_only)
+    assert spot.planning_skip(spot.State.load(kube), coverage_only, "oci", "VM.X", ["lscpu"], entry(), NOW) is None
 
 
 def test_planning_skip_of_spot_until_exhausted():

@@ -54,7 +54,7 @@ spot:
   interruptionsToQuarantine: 2
   quarantineDays: 14
   spotMaxTaskMinutes: 240
-  patienceDays: 14               # SpotUntilExhausted: a SKU is exhausted when its first counted try is this old ...
+  patienceDays: 14               # SpotUntilExhausted: a SKU is exhausted when its first counted try is this old (days; 0: no age needed) ...
   coverage: 100                  # ... and counted tries fell in this percent of the week's slots (1-100)
   slotHours: 3                   # a slot is this many UTC hours of a weekday (1-24); 3 gives 56 slots a week
 deadlines:
@@ -367,16 +367,18 @@ attempt whose launch was refused for quota, that ended with `no candidate offeri
 quota showed no room for the run's regions when it failed, is not a try (`quota_busy`, the usual launch deferral
 applies), and neither is a provisioning deadline without any evidence. The ConfigMap `k8s-inspector-spot` keeps one
 small value per SKU under `tries--<vendor>.<sku>`: the first and last try, their count and the set of slots they fell
-in (never a list of tries). A value whose last try is older than twice `patienceDays` counts as none and is replaced by
+in (never a list of tries). A value whose last try is older than twice `patienceDays` (28 days when that is 0) counts as none and is replaced by
 the next try; a spot node that launches removes the keys. Losing the ConfigMap is harmless: spot is tried again. While
 the ConfigMap cannot be read the planner skips the SKUs of these modes (it is read once per cycle), and a try that
 cannot be written is not counted (the usual launch deferral applies instead), so nothing loops.
 
 - A SKU is **due** for planning in a slot with no try. When every slot of the week has a try, a SKU is due once a day.
   A SKU that stays unavailable therefore costs one run, one run record and up to the provisioning wait per day
-  under `SpotOnly`, and until its patience is over under `SpotUntilExhausted`.
+  under `SpotOnly`, and until its patience is over under `SpotUntilExhausted`. With `patienceDays: 0` the planner
+  does not hold a `SpotUntilExhausted` SKU back: it orders SKUs with no try in the current slot before SKUs that
+  have one, within its usual order, and still plans the latter when there is room.
 - A SKU is **exhausted** (`SpotUntilExhausted` only; `SpotOnly` never is) when its first counted try is at least
-  `patienceDays` old and counted tries fell in at least `coverage` percent of the week's slots. It stays exhausted
+  `patienceDays` old (with 0, coverage alone decides) and counted tries fell in at least `coverage` percent of the week's slots. It stays exhausted
   (its runs may use on-demand) while its value exists: that is until a spot node launches or its last try is older
   than twice `patienceDays`, after which spot is tried afresh.
 
