@@ -20,7 +20,7 @@ PROJECT = "k8s-inspector-dbaas"
 # The controller (`k8s_inspector.dbaas_jobs.STACK_PREFIX`) is a separate package that shares no code with this image, so
 # the prefix is written in both; a test of the controller compares the two.
 STACK_PREFIX = "k8s-dbaas-"
-# Create errors that only ARM reports (the pre-flight passed): the region cannot host this SKU now.
+# Create errors that only the create itself reports: the region cannot host this SKU now.
 AZURE_REGION_ERRORS = {
     'Code="RegionalAllocationFailed"': "azure has no capacity in the region",
     'Code="SkuNotAvailable"': "azure does not offer the SKU in the region",
