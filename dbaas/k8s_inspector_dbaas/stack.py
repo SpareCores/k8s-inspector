@@ -20,7 +20,11 @@ PROJECT = "k8s-inspector-dbaas"
 # The controller (`k8s_inspector.dbaas_jobs.STACK_PREFIX`) is a separate package that shares no code with this image, so
 # the prefix is written in both; a test of the controller compares the two.
 STACK_PREFIX = "k8s-dbaas-"
-AZURE_NO_CAPACITY = 'Code="RegionalAllocationFailed"'  # Azure has no capacity for the SKU in the region
+# Create errors that only ARM reports (the pre-flight passed): the region cannot host this SKU now.
+AZURE_REGION_ERRORS = {
+    'Code="RegionalAllocationFailed"': "azure has no capacity in the region",
+    'Code="SkuNotAvailable"': "azure does not offer the SKU in the region",
+}
 
 
 class PendingOperations(Exception):
@@ -61,9 +65,10 @@ def up(spec: DbSpec, on_output: Callable[[str], None] = print) -> DbOutputs:
         result = stack.up(on_output=on_output, show_secrets=False)
     except auto.CommandError as e:
         # The partial state stays: the controller runs `down` after any failed `up`.
-        if AZURE_NO_CAPACITY in str(e):
-            line = next(line for line in str(e).splitlines() if AZURE_NO_CAPACITY in line)
-            raise RegionUnavailable(f"azure has no capacity in the region: {line.strip()}") from e
+        for code, reason in AZURE_REGION_ERRORS.items():
+            if code in str(e):
+                line = next(line for line in str(e).splitlines() if code in line)
+                raise RegionUnavailable(f"{reason}: {line.strip()}") from e
         raise
     return DbOutputs.from_exports({name: output.value for name, output in result.outputs.items()})
 
