@@ -291,11 +291,19 @@ def test_usage():
     assert entry.main(["x"]) == 2 and entry.main(["x", "sideways"]) == 2
 
 
-def test_an_azure_allocation_failure_is_region_unavailable_but_not_vendor_wide(spec, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        'Code="RegionalAllocationFailed" Message="We do not have sufficient capacity"',
+        'Code="SkuNotAvailable" Message="Specified SKU is not supported in this region. '
+        'Please choose a different SKU."',
+    ],
+)
+def test_an_azure_create_error_of_the_region_is_region_unavailable_but_not_vendor_wide(spec, monkeypatch, error):
+    code = error.split()[0]
     output = (
         "Updating (k8s-dbaas-azure-x-1)\n"
-        '  azure-native:dbforpostgresql:Server db creating (65s) error: Status=200 Code="RegionalAllocationFailed" '
-        'Message="We do not have sufficient capacity"\n'
+        f"  azure-native:dbforpostgresql:Server db creating (65s) error: Status=200 {error}\n"
         "error: update failed"
     )
 
@@ -309,7 +317,7 @@ def test_an_azure_allocation_failure_is_region_unavailable_but_not_vendor_wide(s
         stack.up(spec)
     message = str(caught.value)
     assert message.startswith("DBAAS_REGION_UNAVAILABLE: ") and "\n" not in message
-    assert "RegionalAllocationFailed" in message and "[vendor-wide]" not in message
+    assert code in message and "[vendor-wide]" not in message
     assert not isinstance(caught.value, VendorRegionUnavailable)
 
 
