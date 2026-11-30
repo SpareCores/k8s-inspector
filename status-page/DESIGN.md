@@ -126,7 +126,7 @@ an empty history.
     `Content-Disposition`. So nothing the collector role sets on the object reaches a browser: it can't serve HTML on
     the page's origin, pin a long cache lifetime, or break decoding.
   - default (the site files): `max_ttl` 300 for the page, JS and CSS, and objects' `Cache-Control` within that;
-    `/assets/*` up to one day. A site deploy invalidates `/*` (one path, free).
+    `/assets/*` up to one day. A site deploy invalidates `/*` (one path). The free monthly invalidation paths are already used up in this account, so each deploy costs about $0.005.
 - **Headers**: one custom response headers policy on both behaviors:
   - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://sparecores.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`
     (on `/data/*` the Function's sandbox CSP replaces it);
@@ -137,7 +137,8 @@ an empty history.
 - **Errors**: S3 returns 403 for a missing key (the policy grants no `ListBucket` to CloudFront, so nothing can be
   listed). A custom error response maps 403 to `/404.html` with status 404, cached for 5 minutes.
 - **Post-deploy test**, run against the real distribution: every known path, a missing path, a query string, POST,
-  and `/data/status.json` served as JSON with the sandbox CSP and a `max-age` of at most 60 (`tests/post_deploy.py`).
+  and `/data/status.json` served as JSON with the sandbox CSP and a `max-age` of at most 60 (`tests/post_deploy.py`). It also requests `/data/status.json`, `/` and `/app.js` with
+  `Accept-Encoding: br, gzip`: the body must match its `Content-Encoding`, and the data object must have none.
   That the Function's headers win over the object's own metadata is checked by hand once, after the infrastructure
   changes. The test checks the security headers on all requests, including errors CloudFront generates itself.
 - **The default hostname**: the distribution's `*.cloudfront.net` name serves the same content. That is accepted:
