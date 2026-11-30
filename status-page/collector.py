@@ -58,6 +58,9 @@ MAX_METAS = 500_000  # task result files, about 84k today
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_OUTPUT_BYTES = 512 * 1024
 RECLONE_AFTER = dt.timedelta(days=1)
+# Past this age of the last successful results refresh nothing is uploaded, so the page's stale warning (which keys on
+# generatedAt) fires instead of showing frozen results as current.
+MAX_RESULTS_AGE = dt.timedelta(hours=1)
 
 # The repo is data, never code: a bare clone with no working tree, hooks off, HTTPS only, no system or user config,
 # objects checked on fetch.
@@ -70,6 +73,15 @@ GIT_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": os.environ
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
+
+
+def require_env(name):
+    """A required environment variable; when it is missing, the log names it (never a value)."""
+    try:
+        return os.environ[name]
+    except KeyError:
+        log(f"missing environment variable: {name}")
+        raise
 
 
 # ---------- validators ----------
@@ -119,7 +131,7 @@ class KubeAPI:
     ConfigMaps. Nothing else; the collector never writes to the cluster."""
 
     def __init__(self):
-        host = os.environ["KUBERNETES_SERVICE_HOST"]
+        host = require_env("KUBERNETES_SERVICE_HOST")
         port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
         self.base = f"https://{host}:{port}"
         self.ctx = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
@@ -147,10 +159,10 @@ class S3Object:
     def _credentials(self, now):
         if self.keys and now < self.expires - dt.timedelta(minutes=5):
             return self.keys
-        with open(os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"]) as f:
+        with open(require_env("AWS_WEB_IDENTITY_TOKEN_FILE")) as f:
             token = f.read().strip()
         query = urllib.parse.urlencode({"Action": "AssumeRoleWithWebIdentity", "Version": "2011-06-15",
-                                        "RoleArn": os.environ["AWS_ROLE_ARN"], "RoleSessionName": "benchmark-status",
+                                        "RoleArn": require_env("AWS_ROLE_ARN"), "RoleSessionName": "benchmark-status",
                                         "DurationSeconds": "3600", "WebIdentityToken": token})
         req = urllib.request.Request(f"https://sts.{self.region}.amazonaws.com/", data=query.encode(), method="POST")
         try:
@@ -247,6 +259,7 @@ class ResultsRepo:
         self.records = []
         self.benchmarked = {}  # vendor -> {sku: time of the earliest successful task result}
         self.commit_time = None
+        self.refreshed_at = None  # when the last refresh succeeded
 
     def git(self, *args, stdin=None, text=True):
         return subprocess.run([*GIT, "-C", self.dir, *args], check=True, capture_output=True, text=text,
@@ -254,7 +267,8 @@ class ResultsRepo:
 
     def refresh(self, now):
         if self.cloned_at and now - self.cloned_at > RECLONE_AFTER:
-            shutil.rmtree(self.dir)  # shallow fetches pile up tree objects; start over once a day
+            shutil.rmtree(self.dir, ignore_errors=True)  # shallow fetches pile up tree objects; start over once a day
+            self.cloned_at, self.fetched = None, set()  # so a failed clone below is retried from scratch
         if not os.path.isdir(self.dir):
             subprocess.run([*GIT, "clone", "-q", "--bare", "--depth", "1", "--filter=blob:none", RESULTS_REPO,
                             self.dir], check=True, capture_output=True, timeout=300, env=GIT_ENV)
@@ -303,6 +317,7 @@ class ResultsRepo:
                 skus = benchmarked.setdefault(vendor, {})
                 skus[sku] = min(skus.get(sku, ended), ended)
         self.benchmarked = benchmarked
+        self.refreshed_at = now
 
     def read_blobs(self, oids, limit):
         """(id, parsed JSON) for each blob of at most `limit` bytes that parses; anything else is skipped."""
@@ -401,8 +416,10 @@ def clean_record(rec):
 # ---------- aggregate ----------
 
 def build(api, repo, names, now):
-    if repo.commit_time is None:
+    if repo.commit_time is None or repo.refreshed_at is None:
         raise RuntimeError("results not loaded yet")  # never replace a good document with an empty history
+    if now - repo.refreshed_at > MAX_RESULTS_AGE:
+        raise RuntimeError("results refresh keeps failing")  # no upload: the page's stale warning fires
     active = []
     for run in as_dicts(api.get(RUN_LIST).get("items")):
         try:

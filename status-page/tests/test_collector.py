@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -132,6 +133,7 @@ class FakeAPI:
 
 class FakeRepo:
     commit_time = NOW
+    refreshed_at = NOW
     benchmarked = {}
     records = []
 
@@ -156,6 +158,14 @@ class Output(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             c.build(FakeAPI([]), repo, {}, NOW)
 
+    def test_old_results_refresh_stops_the_output(self):
+        repo = FakeRepo()
+        repo.refreshed_at = NOW - c.MAX_RESULTS_AGE - dt.timedelta(minutes=1)
+        with self.assertRaises(RuntimeError):
+            c.build(FakeAPI([]), repo, {}, NOW)
+        repo.refreshed_at = NOW - c.MAX_RESULTS_AGE
+        c.build(FakeAPI([]), repo, {}, NOW)
+
     def test_size_cap(self):
         c.encode({"schema": 1, "x": "a" * 1000})
         with self.assertRaises(ValueError):
@@ -170,6 +180,127 @@ class S3URL(unittest.TestCase):
                     "https://evil-amazonaws.com/x", "file:///etc/passwd", "", "ftp://b.amazonaws.com/x"):
             with self.assertRaises(ValueError, msg=url):
                 c.S3Object(url, "eu-central-1")
+
+
+STS_RESPONSE = """<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+<AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>AKIDTEST</AccessKeyId>
+<SecretAccessKey>secret-test</SecretAccessKey><SessionToken>token-test</SessionToken>
+<Expiration>{expiration}</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>"""
+
+
+def response(body=b""):
+    resp = mock.MagicMock()
+    resp.__enter__.return_value.read.return_value = body
+    return resp
+
+
+class S3Upload(unittest.TestCase):
+    URL = "https://b.s3.eu-central-1.amazonaws.com/data/status.json"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        token = os.path.join(tmp.name, "token")
+        with open(token, "w") as f:
+            f.write("web-identity-token\n")
+        env = mock.patch.dict(os.environ, {"AWS_WEB_IDENTITY_TOKEN_FILE": token,
+                                           "AWS_ROLE_ARN": "arn:aws:iam::123456789012:role/test"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def sts_body(self, **delta):
+        expiration = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return STS_RESPONSE.format(expiration=expiration).encode()
+
+    def test_sts_exchange_and_caching(self):
+        obj = c.S3Object(self.URL, "eu-central-1")
+        with mock.patch.object(c.urllib.request, "urlopen", return_value=response(self.sts_body(hours=1))) as urlopen:
+            keys = obj._credentials(dt.datetime.now(dt.timezone.utc))
+            again = obj._credentials(dt.datetime.now(dt.timezone.utc))
+        self.assertEqual(keys, {"AccessKeyId": "AKIDTEST", "SecretAccessKey": "secret-test", "SessionToken": "token-test"})
+        self.assertEqual(again, keys)
+        self.assertEqual(urlopen.call_count, 1, "the second call uses the cached keys")
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "https://sts.eu-central-1.amazonaws.com/")
+        query = c.urllib.parse.parse_qs(req.data.decode())
+        self.assertEqual(query["Action"], ["AssumeRoleWithWebIdentity"])
+        self.assertEqual(query["RoleArn"], ["arn:aws:iam::123456789012:role/test"])
+        self.assertEqual(query["WebIdentityToken"], ["web-identity-token"])
+
+    def test_keys_close_to_expiry_are_renewed(self):
+        obj = c.S3Object(self.URL, "eu-central-1")
+        with mock.patch.object(c.urllib.request, "urlopen", return_value=response(self.sts_body(minutes=3))) as urlopen:
+            obj._credentials(dt.datetime.now(dt.timezone.utc))
+            obj._credentials(dt.datetime.now(dt.timezone.utc))
+        self.assertEqual(urlopen.call_count, 2, "keys with under 5 minutes left are not reused")
+
+    def test_put_is_signed_with_the_session_token(self):
+        obj = c.S3Object(self.URL, "eu-central-1")
+        obj.keys, obj.expires = {"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": "ST"}, NOW + dt.timedelta(hours=1)
+        with mock.patch.object(c.urllib.request, "urlopen", return_value=response()) as urlopen:
+            obj.put("{}", "public, max-age=30")
+        req = urlopen.call_args.args[0]
+        self.assertEqual((req.get_method(), req.full_url), ("PUT", self.URL))
+        self.assertEqual(req.get_header("X-amz-security-token"), "ST")
+        self.assertIn("Credential=AK/", req.get_header("Authorization"))
+
+    def test_rejected_put_clears_the_cached_keys(self):
+        for code, cleared in ((400, True), (403, True), (500, False)):
+            obj = c.S3Object(self.URL, "eu-central-1")
+            obj.keys, obj.expires = {"AccessKeyId": "AK", "SecretAccessKey": "SK", "SessionToken": "ST"}, NOW + dt.timedelta(hours=1)
+            error = c.urllib.error.HTTPError(self.URL, code, "x", {}, None)
+            with mock.patch.object(c.urllib.request, "urlopen", side_effect=error):
+                with self.assertRaises(c.urllib.error.HTTPError):
+                    obj.put("{}", "public, max-age=30")
+            self.assertEqual(obj.keys is None, cleared, code)
+
+    def test_missing_env_var_is_named_in_the_log(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["AWS_ROLE_ARN"]
+            with mock.patch.object(c, "log") as log, self.assertRaises(KeyError):
+                c.require_env("AWS_ROLE_ARN")
+        log.assert_called_once_with("missing environment variable: AWS_ROLE_ARN")
+
+
+class Main(unittest.TestCase):
+    """Argument precedence: --out wins over --s3-url and $SITE_DATA_URL; --s3-url wins over the environment."""
+    ENV_URL = "https://env.s3.eu-central-1.amazonaws.com/data/status.json"
+    ARG_URL = "https://arg.s3.eu-central-1.amazonaws.com/data/status.json"
+
+    def run_main(self, argv, env=None, refreshed_at=NOW):
+        repo = types.SimpleNamespace(commit_time=NOW, refreshed_at=refreshed_at, records=[], benchmarked={},
+                                     refresh=lambda now: None)
+        with mock.patch.object(sys, "argv", ["collector.py", "--interval", "0", "--dump-dir", "x", *argv]), \
+                mock.patch.dict(os.environ, {"SITE_DATA_URL": "", **(env or {})}), \
+                mock.patch.object(c, "S3Object") as s3, mock.patch.object(c, "write_file") as write, \
+                mock.patch.object(c, "DumpDir", return_value=FakeAPI([])), \
+                mock.patch.object(c, "ResultsRepo", return_value=repo), \
+                mock.patch.object(c, "vendor_names", return_value={}):
+            c.main()
+        return s3, write
+
+    def test_out_wins_over_s3_url(self):
+        s3, write = self.run_main(["--out", "/tmp/o.json", "--s3-url", self.ARG_URL], {"SITE_DATA_URL": self.ENV_URL})
+        s3.assert_not_called()
+        self.assertEqual(write.call_args.args[0], "/tmp/o.json")
+
+    def test_s3_url_wins_over_environment(self):
+        s3, write = self.run_main(["--s3-url", self.ARG_URL], {"SITE_DATA_URL": self.ENV_URL})
+        s3.assert_called_once_with(self.ARG_URL, mock.ANY)
+        s3.return_value.put.assert_called_once()
+        write.assert_not_called()
+
+    def test_environment_is_the_default(self):
+        s3, _ = self.run_main([], {"SITE_DATA_URL": self.ENV_URL})
+        s3.assert_called_once_with(self.ENV_URL, mock.ANY)
+
+    def test_no_target_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self.run_main([], {"SITE_DATA_URL": ""})
+
+    def test_stale_results_are_not_uploaded(self):
+        s3, _ = self.run_main(["--s3-url", self.ARG_URL], refreshed_at=NOW - dt.timedelta(hours=2))
+        s3.return_value.put.assert_not_called()
 
 
 def git(cwd, *args):
@@ -203,24 +334,28 @@ class ResultsRepoTest(unittest.TestCase):
         put("data/aws/m5.large/runs/r3.json", "{not json")
         put("data/aws/m5.large/runs/r4.json", {"vendor": "aws", "sku": "m5.large", "phase": "Done",
                                                "attempts": [{"end": ago(hours=1)}], "pad": "x" * c.MAX_RECORD_BYTES})
-        put("data/aws/m5.large/runs/bad name.json", {"vendor": "aws"})  # path not allowlisted
+        put("data/aws/m5.large/runs/bad name.json",  # a valid record at a path that is not allowlisted
+            {"vendor": "aws", "sku": "m5.large", "phase": "Done", "attempts": [{"end": ago(hours=3)}]})
         put("data/aws/m5.large/1/stress_ng/meta.json", {"exit_code": 0, "end": ago(days=2)})
         put("data/aws/m5.large/2/stress_ng/meta.json", {"exit_code": 0, "end": ago(days=1)})
         put("data/aws/m5.large/3/stress_ng/meta.json", {"exit_code": 1, "end": ago(days=3)})
         put("data/gcp/n2-standard-2/1/Bad_Task/meta.json", {"exit_code": 0, "end": ago(days=1)})  # bad task name
         put("data/gcp/n2-standard-2/1/ok/meta.json", {"exit_code": True, "end": ago(days=1)})  # a boolean is not 0
         put("data/gcp/n2-standard-2/1/ok2/meta.json", {"exit_code": 0, "end": "0001-01-01T00:00:00Z"})
-        os.symlink("/etc/passwd", os.path.join(self.src, "data/aws/m5.large/9.json"))
+        # Symlinks at allowlisted paths whose target text is a valid, successful JSON document: only the mode check
+        # can reject them.
+        os.symlink(json.dumps({"vendor": "aws", "sku": "m5.large", "phase": "Done", "attempts": [{"end": ago(hours=1)}]}),
+                   os.path.join(self.src, "data/aws/m5.large/runs/r9.json"))
         os.makedirs(os.path.join(self.src, "data/aws/link/1/t"))
-        os.symlink("/etc/passwd", os.path.join(self.src, "data/aws/link/1/t/meta.json"))
+        os.symlink(json.dumps({"exit_code": 0, "end": ago(hours=1)}), os.path.join(self.src, "data/aws/link/1/t/meta.json"))
         git(self.src, "add", "-A")
         git(self.src, "commit", "-q", "-m", "results")
 
-    def refresh(self, workdir):
+    def refresh(self, workdir, repo=None, now=NOW, url=None):
         git_open = [*c.GIT, "-c", "protocol.file.allow=always"]
-        repo = c.ResultsRepo(workdir)
-        with mock.patch.object(c, "RESULTS_REPO", "file://" + self.src), mock.patch.object(c, "GIT", git_open):
-            repo.refresh(NOW)
+        repo = repo or c.ResultsRepo(workdir)
+        with mock.patch.object(c, "RESULTS_REPO", url or "file://" + self.src), mock.patch.object(c, "GIT", git_open):
+            repo.refresh(now)
         return repo
 
     def test_reads_records_and_task_results(self):
@@ -228,7 +363,7 @@ class ResultsRepoTest(unittest.TestCase):
         self.assertEqual([(r["vendor"], r["sku"], r["phase"]) for r in repo.records], [("aws", "m5.large", "Done")])
         # earliest successful result only; failed, boolean exit code, bad task name, bad time and symlinks are ignored
         self.assertEqual(list(repo.benchmarked), ["aws"])
-        self.assertEqual(list(repo.benchmarked["aws"]), ["m5.large"])
+        self.assertEqual(list(repo.benchmarked["aws"]), ["m5.large"])  # not "link": the symlink is rejected
         self.assertEqual(repo.benchmarked["aws"]["m5.large"], c.parse_time(ago(days=2)))
         self.assertIsNotNone(repo.commit_time)
         # a bare clone: no working tree on disk
@@ -237,11 +372,26 @@ class ResultsRepoTest(unittest.TestCase):
     def test_second_refresh_fetches_nothing_new(self):
         repo = self.refresh(self.tmp.name)
         before = set(repo.fetched)
-        git_open = [*c.GIT, "-c", "protocol.file.allow=always"]
-        with mock.patch.object(c, "RESULTS_REPO", "file://" + self.src), mock.patch.object(c, "GIT", git_open):
-            repo.refresh(NOW)
+        self.assertTrue(before)
+        with mock.patch.object(repo, "git", wraps=repo.git) as git_call:
+            self.refresh(self.tmp.name, repo)
+        calls = [call.args for call in git_call.call_args_list]
+        self.assertTrue(any("ls-tree" in args for args in calls), "the spy sees the git calls")
+        self.assertFalse(any("--stdin" in args for args in calls), "no blob fetch ran")
         self.assertEqual(before, repo.fetched)
         self.assertEqual(len(repo.records), 1)
+
+    def test_daily_reclone_failure_recovers(self):
+        repo = self.refresh(self.tmp.name)
+        later = NOW + 2 * c.RECLONE_AFTER
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.refresh(self.tmp.name, repo, later, "file://" + os.path.join(self.tmp.name, "missing"))
+        self.assertIsNone(repo.cloned_at)
+        self.assertEqual(repo.fetched, set())
+        self.refresh(self.tmp.name, repo, later + dt.timedelta(minutes=10))
+        self.assertEqual(len(repo.records), 1)
+        self.assertEqual(repo.refreshed_at, later + dt.timedelta(minutes=10))
+        self.assertTrue(repo.fetched)
 
     def test_path_patterns(self):
         ok = "data/aws/m5.large/runs/r12-ab.json"

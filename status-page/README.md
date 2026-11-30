@@ -58,11 +58,14 @@ CI (`.github/workflows/status-page.yml`) runs all of it, and builds the image on
 
 ## Deploy
 
-- The collector image is built and pushed on every push to `main`; sc-infra pins its digest.
-- The site is deployed by the `deploy-site` job on `main`, in the GitHub environment `benchmark-status`, with the
+- The collector image is built and pushed on every push to `main` and rebuilt without the layer cache every week;
+  sc-infra pins its digest.
+- The site is deployed by the `deploy-site` job on a push to `main` or a manual run of the workflow on `main`, in the
+  GitHub environment `benchmark-status`, with the
   environment variables `AWS_ROLE_ARN`, `AWS_REGION`, `SITE_BUCKET`, `SITE_DISTRIBUTION_ID` and `SITE_URL`. While
   `AWS_ROLE_ARN` is unset, the job's steps are skipped.
 - `deploy.sh` syncs `web/` to the bucket with explicit content types and cache lifetimes (300 s for the page, JS and
-  CSS; one day for `assets/`), never touching `data/`, invalidates the CDN, then runs
+  CSS; one day for `assets/`), never touching `data/`, in the order assets, CSS and JS, HTML, then deletes what is gone
+  from `web/` and refuses symlinks. It invalidates the CDN, waits for the invalidation, then runs
   `python3 tests/post_deploy.py $SITE_URL`, which checks the security headers on every known path, a missing path, a
   query string and a POST, and that `/data/status.json` is JSON with the sandbox CSP and a short cache lifetime.

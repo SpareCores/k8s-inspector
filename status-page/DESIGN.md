@@ -64,6 +64,8 @@ site deploy only keys outside `data/`.
      trust either (see below).
    - The S3 URL must be `https://…amazonaws.com`. Each upload signs with the current time, so a slow git refresh can't
      age the signature or the keys, and a 400 or 403 from S3 drops the cached keys.
+   - If the results refresh keeps failing, the collector stops uploading once the last successful refresh is more than
+     an hour old (see T8). A failed daily re-clone is retried from scratch on the next refresh.
    - No Service, no inbound traffic. On error it logs the exception type, and for HTTP errors the status and which
      call failed (STS or S3), never bodies or payloads.
 2. **site** (spare-cores stack, the generic static-site layer; this is its first site, declared in
@@ -80,7 +82,8 @@ site deploy only keys outside `data/`.
        `benchmark-status` (`repo:SpareCores@<org id>/k8s-inspector@<repo id>:environment:benchmark-status`); the
        environment allows deployments from `main` only;
      - permissions: `s3:PutObject` and `s3:DeleteObject` on the bucket with an explicit deny on `data/*`,
-       `s3:ListBucket` for the sync, and `cloudfront:CreateInvalidation` on this distribution; sessions of one hour;
+       `s3:ListBucket` for the sync, and `cloudfront:CreateInvalidation` and `cloudfront:GetInvalidation` (the deploy
+       waits for the invalidation) on this distribution; sessions of one hour;
      - the deploy syncs with `--exclude "data/*"`.
 
 ## Output allowlist (`status.json`, schema 1, about 11 KB, capped at 512 KB)
@@ -177,10 +180,10 @@ an empty history.
 | T5 | Hostile content in sc-inspector-data (public; push needs SpareCores write access) or Keeper | same validation as T1 and T2; git hardening above; a bad record is skipped | wrong numbers possible; no code execution |
 | T6 | Request flood | CloudFront absorbs it; no origin in the cluster or the shared tunnel is involved; no query strings; `PriceClass_100`. There is no rate limit by default, and the account is already near the free tier, so a flood is billed from the first byte (about $0.085/GB and $0.01 per 10k requests); an attacker would pull the largest assets | medium; request, bytes and budget alarms, and a prepared WAF rate rule (about $6+/month while on) to switch on |
 | T7 | Page defaced through the site files | only the CI role can write them, and its trust policy admits only the `benchmark-status` environment, which deploys from `main` only; the role can't touch `data/`; bucket versioning for rollback | low |
-| T8 | Stale or broken data shown as current | `generatedAt` is shown, with a warning after 10 min; the last good document stays in S3; a site deploy can't delete it | low |
+| T8 | Stale or broken data shown as current | `generatedAt` is shown, with a warning after 10 min; the last good document stays in S3; a site deploy can't delete it. `generatedAt` alone would keep advancing while the results are frozen, so the collector skips the upload when its last successful results refresh is more than 1 hour old, and the warning fires | low |
 | T9 | Operational intel (which cloud, region and type runs when) | region only, no zone, prices or node identities; results and task names are public already | accepted; failure counts shown, the owner's call |
 | T10 | Framing, referrer leaks | `frame-ancestors 'none'`, XFO DENY, `no-referrer` | none |
-| T11 | Supply chain: git clone RCE bugs (e.g. CVE-2024-32002, CVE-2025-48384), base images | bare clone with no checkout, which those bugs need; no JS deps; stdlib-only Python; the collector image in the automated digest bumps so git stays current | low |
+| T11 | Supply chain: git clone RCE bugs (e.g. CVE-2024-32002, CVE-2025-48384), base images | bare clone with no checkout, which those bugs need; no JS deps; stdlib-only Python; the collector image is rebuilt weekly without the layer cache, which picks up Alpine's git fixes, and sc-infra's automated pin bump rolls the new digest out | low |
 | T12 | Visitor privacy | no cookies, analytics, third-party requests or access logs | low |
 
 ## Deployment
@@ -189,9 +192,13 @@ an empty history.
   poison tests, the SigV4 check against botocore, the post-deploy header test). The workflow
   `.github/workflows/status-page.yml` runs the tests, builds the multi-arch image
   `ghcr.io/sparecores/benchmark-status-collector` (tag `main`, pinned by digest in sc-infra's
-  `prod/cluster-apps/pins.json`), and on `main` runs the `deploy-site` job in the `benchmark-status` environment: it
-  syncs `web/` to the bucket (`--exclude "data/*"`) with per-type `Cache-Control` and `Content-Type`, invalidates `/*`,
-  and runs the post-deploy test. The job does nothing while the environment's `AWS_ROLE_ARN` variable is unset.
+  `prod/cluster-apps/pins.json`) on pushes and weekly, and runs the `deploy-site` job in the `benchmark-status`
+  environment on a push to `main` or a manual run, only when the ref is `refs/heads/main`; deploys are serialized and
+  never cancelled. `deploy.sh` refuses symlinks in `web/` and syncs without following them, with per-type
+  `Cache-Control` and `Content-Type`. It uploads assets, then CSS and JS, then HTML, without `--delete`, then runs one
+  delete pass for files gone from `web/`; every pass excludes `data/*`. It then invalidates `/*`, waits for the
+  invalidation, and runs the post-deploy test, which fails while `/data/status.json` does not exist yet. The job does
+  nothing while the environment's `AWS_ROLE_ARN` variable is unset.
 - **sc-infra**:
   - spare-cores stack, the site layer: the bucket, OAC and bucket policy, the ACM certificate and DNS in
     `sparecores.net`, the response headers policy, the `/data/*` Function, the distribution, the GitHub OIDC role and

@@ -75,16 +75,21 @@ def main(base):
         check_headers(f"GET {path}", headers)
 
     status, headers, body = request(base, "GET", "/data/status.json")
-    check(status == 200, f"GET /data/status.json: status {status}")
+    if status in (403, 404):  # S3 answers 403 for a missing key; CloudFront maps it to 404
+        check(False, f"GET /data/status.json: status {status}; the collector has not written data/status.json yet")
+    else:
+        check(status == 200, f"GET /data/status.json: status {status}")
     check(headers.get("content-type", "").split(";")[0].strip() == "application/json", "data: content-type is application/json")
     check_headers("GET /data/status.json", headers, data=True)
     m = re.search(r"max-age=(\d+)", headers.get("cache-control", ""))
     check(bool(m) and int(m.group(1)) <= 60, f"data: Cache-Control {headers.get('cache-control')}")
     check("content-encoding" not in headers and "content-disposition" not in headers, "data: no Content-Encoding or Content-Disposition")
     try:
-        check(json.loads(body).get("schema") == 1, "data: schema 1")
+        doc = json.loads(body)
     except ValueError:
         check(False, "data: valid JSON")
+    else:
+        check(isinstance(doc, dict) and doc.get("schema") == 1, "data: a JSON object with schema 1")
 
     status, headers, _ = request(base, "GET", "/no-such-page-" + "x" * 8)
     check(status == 404, f"GET missing path: status {status}")
