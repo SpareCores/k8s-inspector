@@ -21,7 +21,7 @@ web/ ──CI: deploy.sh──► s3://<site bucket>/  ◄── CloudFront ◄�
   `AWS_WEB_IDENTITY_TOKEN_FILE`, and optionally `VENDORS` and `KEEPER_BASE`.
 - `Dockerfile`: Alpine, Python and git, non-root (`USER 10001`), writes only under `/scratch`, so the root filesystem
   can be read-only. Published as `ghcr.io/sparecores/benchmark-status-collector:main` (amd64 and arm64).
-- `web/`: the static page (`index.html`, `app.js`, `style.css`, `404.html`, `assets/`). No inline code, no third parties.
+- `web/`: the static page (`index.html`, `app.js`, `style.css`, `404.html`, `assets/`, which holds the fonts). No inline code. Images load from sparecores.com (Keeper's vendor `logo` field); fonts are in the site.
 - The infrastructure (bucket, CloudFront, IAM roles, the collector's app definition) is in sc-infra.
 
 ## Local preview

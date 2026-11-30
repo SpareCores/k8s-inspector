@@ -6,10 +6,12 @@ const REFRESH_MS = 60_000;
 const STALE_MIN = 10;
 const MAX_STATUS_BYTES = 1024 * 1024; // the collector caps it at 512 KB; anything bigger is not ours
 const VENDOR_RE = /^[a-z][a-z0-9-]{1,31}$/;
+const LOGO_RE = /^https:\/\/sparecores\.com\/assets\/images\/vendors\/[a-z0-9-]{1,40}\.svg$/; // same pattern as the collector
 const PHASE_LABEL = { Pending: "Queued", Provisioning: "Starting server", Running: "Benchmarking", Releasing: "Releasing server", Publishing: "Publishing" };
 const OUTCOME = new Map([["Done", ["Completed", ""]], ["Failed", ["Failed", "bad"]], ["Cancelled", ["Cancelled", "warn"]]]);
 
 let names = new Map();
+let logos = new Map();
 const TASK_STATES = new Set(["done", "running", "failed", "pending"]);
 const nameOf = v => names.get(v) || v;
 
@@ -54,14 +56,19 @@ function duration(minutes) {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
+// The logo URL comes from Keeper through the collector and is checked again here. The image sits on a white tile
+// (CSS), the way sparecores.com shows it. A logo that fails to load is removed with its tile.
 function vendorLogo(vendor, cls) {
-  if (!VENDOR_RE.test(vendor)) return null;
-  const img = el("img", cls || "vlogo");
+  const url = logos.get(vendor);
+  if (!VENDOR_RE.test(vendor) || typeof url !== "string" || !LOGO_RE.test(url)) return null;
+  const tile = el("span", cls || "vlogo");
+  const img = el("img");
   img.alt = "";
   img.width = 32; img.height = 32;
-  img.src = `assets/vendors/${vendor}.svg`;
-  img.addEventListener("error", () => img.remove(), { once: true });
-  return img;
+  img.src = url;
+  img.addEventListener("error", () => tile.remove(), { once: true });
+  tile.append(img);
+  return tile;
 }
 
 // The cloud's name links to its vendor page on sparecores.com, built the same way as serverLink.
@@ -258,6 +265,7 @@ async function load() {
     if (d.schema !== 1) throw new Error("schema");
     const now = Date.now();
     names = new Map(d.vendors.map(v => [v.vendor, v.name]));
+    logos = new Map(d.vendors.map(v => [v.vendor, v.logo]));
     renderTiles(d); renderNow(d, now); renderChart(d); renderCoverage(d); renderWeek(d); renderNew(d, now); renderRecent(d, now); renderFreshness(d, now);
   } catch (e) {
     const p = document.getElementById("freshness");

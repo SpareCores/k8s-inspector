@@ -10,7 +10,7 @@ import re
 import sys
 import urllib.parse
 
-PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; "
+PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://sparecores.com; font-src 'self'; connect-src 'self'; "
             "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
             "require-trusted-types-for 'script'; trusted-types 'none'")
 DATA_CSP = "default-src 'none'; sandbox"
@@ -28,9 +28,6 @@ KNOWN = {  # path -> content type prefix
     "/404.html": "text/html",
     "/app.js": "text/javascript",
     "/style.css": "text/css",
-    "/assets/favicon-32x32.png": "image/png",
-    "/assets/logo_header.png": "image/png",
-    "/assets/vendors/aws.svg": "image/svg+xml",
     "/assets/fonts/inter-v3-latin-ext_latin-regular.woff2": "font/woff2",
     "/assets/fonts/roboto-mono-v13-latin-ext_latin-regular.woff2": "font/woff2",
 }

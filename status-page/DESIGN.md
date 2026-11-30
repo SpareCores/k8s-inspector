@@ -47,7 +47,7 @@ site deploy only keys outside `data/`.
 1. **collector** (an appkit app of the cluster-apps layer, namespace `app-benchmark-status`):
    - One Python file, standard library plus the `git` binary. Singleton Deployment (`run=Continuous(singleton=True)`),
      loops every 60 s.
-   - Every 10 minutes it refreshes the results repo and the vendor names, and re-parses the results only then.
+   - Every 10 minutes it refreshes the results repo and the vendor names and logos, and re-parses the results only then.
    - Kubernetes RBAC, read only (the app's `kube_read`; the Pod gets the normal ServiceAccount token):
      - `list` on `benchmarkruns` in `inspector`;
      - `get` on `scarpenter-system/scarpenter-offered-bench-<vendor>` by `resourceNames` (9 names).
@@ -99,6 +99,7 @@ site deploy only keys outside `data/`.
 | `tasks[].name`, `tasks[].state` | name `^[a-z0-9_]{1,40}$`; state mapped to done, running, failed or pending |
 | `queuedAt`, `startedAt`, `endedAt`, `firstAt`, `generatedAt`, `resultsAt` | parsed times between 2020 and now+1d, re-emitted to the minute |
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
+| `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
 
 Never published:
@@ -127,7 +128,7 @@ an empty history.
   - default (the site files): `max_ttl` 300 for the page, JS and CSS, and objects' `Cache-Control` within that;
     `/assets/*` up to one day. A site deploy invalidates `/*` (one path, free).
 - **Headers**: one custom response headers policy on both behaviors:
-  - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`
+  - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://sparecores.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`
     (on `/data/*` the Function's sandbox CSP replaces it);
   - HSTS (one year, includeSubDomains), `nosniff`, `no-referrer`, `X-Frame-Options: DENY`;
   - custom headers: COOP/CORP `same-origin` and `Permissions-Policy` (camera, microphone, geolocation, payment,
@@ -143,8 +144,11 @@ an empty history.
   same files, same headers.
 - **Rendering**: the DOM is built with `createElement`/`textContent` only, enforced by Trusted Types. Lookups use
   `Map`, and CSS class values are allowlisted on the client too. The page refuses a `status.json` over 1 MB.
-- **No third parties**: no inline script or style, no third-party scripts, fonts or CDNs. Inter and Roboto Mono (OFL)
-  and the logos are copied from sc-www.
+- **No third parties**: no inline script or style, no third-party scripts or CDNs. Images (the cloud logos, the header
+  logo and the favicon) load from `https://sparecores.com/assets/images/...`, Spare Cores' own site; the cloud logos
+  come through Keeper's vendor `logo` field, which the collector publishes per vendor. Fonts stay in the site (Inter
+  and Roboto Mono, OFL), because sparecores.com sends no CORS headers for fonts. Logos sit on a white rounded tile, as
+  on sparecores.com, so dark-text logos stay readable.
 - **No visitor state**: no cookies, analytics or forms. CloudFront access logging stays off, so visitor IPs are not
   stored.
 - **Cost guards** (CloudFront metrics live in us-east-1): CloudWatch alarms on the distribution's `Requests` and
@@ -175,6 +179,7 @@ an empty history.
 |---|---|---|---|
 | T1 | Internal data leaks through the JSON | allowlist plus a pattern or enum per field; poisoned-input unit tests (markup in SKU, secret-like env, bad times, wrong types) | low |
 | T2 | Stored XSS through vendor-supplied names | server-side patterns; client `textContent` only; CSP plus Trusted Types | very low |
+| T2b | A hostile or broken logo URL or image (Keeper data, or sparecores.com compromised or down) | the URL is checked by a regex on the server and again on the client; SVGs load as `<img>`, so their scripts never run; `img-src` allows only the site and sparecores.com; `Referrer-Policy: no-referrer` sends no referrer; if sparecores.com is down, the page shows text only (a failed image is removed) | very low; a compromised sparecores.com could show a wrong image |
 | T3 | Compromise of the serving layer | nothing in the cluster serves the page; S3 and CloudFront are managed; the bucket is private and readable only by this distribution | very low |
 | T4 | Collector compromise or bug | read-only Kubernetes RBAC; no inbound; no Secrets; it can read full BenchmarkRun objects, which hold no Secret values (Secrets arrive through `secretKeyRef`). Its AWS role can only overwrite `data/status.json`, and CloudFront forces that path's content type, cache lifetime and a sandbox CSP, so it can't change the page's code or serve HTML. It could upload wrong numbers, or a large object (S3 has no size condition) to run up egress; the page refuses over 1 MB, the cost alarms fire, and versions allow rollback. **Egress is not restricted today** (no NetworkPolicy) | low; add default-deny egress except DNS, the API server, GitHub, Keeper, and STS and S3 in eu-central-1 when NetworkPolicy lands |
 | T5 | Hostile content in sc-inspector-data (public; push needs SpareCores write access) or Keeper | same validation as T1 and T2; git hardening above; a bad record is skipped | wrong numbers possible; no code execution |

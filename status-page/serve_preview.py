@@ -9,7 +9,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 HEADERS = {
-    "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
+    "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://sparecores.com; font-src 'self'; "
                                 "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
                                 "frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"),
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -24,6 +24,8 @@ FILES = {"/": "web/index.html", "/data/status.json": os.environ.get("STATUS_FILE
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".woff2": "font/woff2"}  # not in every mime.types
+
     def translate_path(self, path):
         rel = FILES.get(path) or "web" + os.path.normpath(path)
         full = os.path.realpath(os.path.join(ROOT, rel))

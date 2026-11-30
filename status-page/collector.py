@@ -41,6 +41,8 @@ SKU_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
 TASK_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$")
+# Keeper's vendor logo: only a Spare Cores SVG, as the page's CSP allows.
+LOGO_RE = re.compile(r"^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg\Z")  # \Z, not $: no trailing newline
 PROGRESS_RE = re.compile(r"^(\d{1,3})/(\d{1,3})$")
 RECORD_PATH_RE = re.compile(r"^data/([a-z][a-z0-9-]{1,31})/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/runs/r[0-9a-z-]{1,40}\.json$")
 ACTIVE_PHASES = ("Pending", "Provisioning", "Running", "Releasing", "Publishing")
@@ -339,15 +341,17 @@ class ResultsRepo:
                 log("file skipped: ValueError")
 
 
-def vendor_names():
-    """Display names from Keeper's public vendor table; the page falls back to the vendor id."""
+def vendor_info():
+    """vendor -> {name, logo} from Keeper's public vendor table; the page falls back to the vendor id and no image.
+    A row needs a valid name; the logo is None unless it is a Spare Cores SVG URL."""
     try:
         with urllib.request.urlopen(KEEPER_VENDORS, timeout=30) as resp:
             rows = json.loads(resp.read(1024 * 1024))
     except Exception as e:
         log(f"keeper vendors: {type(e).__name__}")
         return {}
-    return {v: n for r in as_dicts(rows) if (v := match(VENDOR_RE, r.get("vendor_id"))) and (n := match(NAME_RE, r.get("name")))}
+    return {v: {"name": n, "logo": match(LOGO_RE, r.get("logo"))}
+            for r in as_dicts(rows) if (v := match(VENDOR_RE, r.get("vendor_id"))) and (n := match(NAME_RE, r.get("name")))}
 
 
 # ---------- sanitizers ----------
@@ -415,7 +419,7 @@ def clean_record(rec):
 
 # ---------- aggregate ----------
 
-def build(api, repo, names, now):
+def build(api, repo, info, now):
     if repo.commit_time is None or repo.refreshed_at is None:
         raise RuntimeError("results not loaded yet")  # never replace a good document with an empty history
     if now - repo.refreshed_at > MAX_RESULTS_AGE:
@@ -453,7 +457,8 @@ def build(api, repo, names, now):
         minutes = sorted(c["minutes"] for c in mine if c["phase"] == "Done" and c["minutes"] is not None)
         vendors.append({
             "vendor": v,
-            "name": names.get(v, v),
+            "name": info.get(v, {}).get("name", v),
+            "logo": info.get(v, {}).get("logo"),
             "benchmarked": len(done_skus),
             "offered": len(skus) if skus is not None else None,
             "offeredBenchmarked": len(skus & done_skus) if skus is not None else None,
@@ -503,7 +508,7 @@ def main():
     p.add_argument("--workdir", default="/scratch")
     p.add_argument("--dump-dir", help="local preview: read kubectl dumps instead of the API")
     p.add_argument("--interval", type=int, default=60, help="seconds between runs; 0 = run once")
-    p.add_argument("--git-every", type=int, default=10, help="refresh results and names every N runs")
+    p.add_argument("--git-every", type=int, default=10, help="refresh results and vendor info every N runs")
     args = p.parse_args()
     if not (args.out or args.s3_url):
         p.error("set --s3-url (or SITE_DATA_URL), or --out for a local file")
@@ -511,14 +516,14 @@ def main():
     target = None if args.out else S3Object(args.s3_url, args.s3_region)  # first: a bad URL fails at start
     api = DumpDir(args.dump_dir) if args.dump_dir else KubeAPI()
     repo = ResultsRepo(args.workdir)
-    names, n = {}, 0
+    info, n = {}, 0
     while True:
         now = dt.datetime.now(dt.timezone.utc)
         try:
             if n % args.git_every == 0 or repo.commit_time is None:
                 repo.refresh(now)
-                names = vendor_names() or names
-            body = encode(build(api, repo, names, now))
+                info = vendor_info() or info
+            body = encode(build(api, repo, info, now))
             if target:
                 target.put(body, "public, max-age=30")
             else:

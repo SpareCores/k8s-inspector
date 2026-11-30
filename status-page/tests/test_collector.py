@@ -111,14 +111,39 @@ class Sanitizers(unittest.TestCase):
         r = c.clean_record(rec)
         self.assertEqual((r["tasks"], r["spotReclaims"], r["capacity"], r["minutes"]), (2, 1, None, 60))
 
-    def test_vendor_names(self):
-        rows = [{"vendor_id": "aws", "name": "Amazon Web Services"}, {"vendor_id": "x", "name": "bad"},
-                {"vendor_id": "gcp", "name": "<b>Google</b>"}, "junk", {"vendor_id": 5, "name": "N"}]
-        body = json.dumps(rows).encode()
+    @staticmethod
+    def keeper_rows(rows):
         resp = mock.MagicMock()
-        resp.__enter__.return_value.read.return_value = body
-        with mock.patch.object(c.urllib.request, "urlopen", return_value=resp):
-            self.assertEqual(c.vendor_names(), {"aws": "Amazon Web Services"})
+        resp.__enter__.return_value.read.return_value = json.dumps(rows).encode()
+        return mock.patch.object(c.urllib.request, "urlopen", return_value=resp)
+
+    def test_vendor_info(self):
+        logo = "https://sparecores.com/assets/images/vendors/aws.svg"
+        rows = [{"vendor_id": "aws", "name": "Amazon Web Services", "logo": logo}, {"vendor_id": "x", "name": "bad"},
+                {"vendor_id": "gcp", "name": "<b>Google</b>"}, "junk", {"vendor_id": 5, "name": "N"}]
+        with self.keeper_rows(rows):
+            self.assertEqual(c.vendor_info(), {"aws": {"name": "Amazon Web Services", "logo": logo}})
+
+    def test_vendor_logo_accepts_only_sparecores_svg(self):
+        good = "https://sparecores.com/assets/images/vendors/hcloud-2.svg"
+        bad = ["javascript:alert(1)", "http://sparecores.com/assets/images/vendors/aws.svg",
+               "https://evil.example/assets/images/vendors/aws.svg",
+               "https://sparecores.com.evil.example/assets/images/vendors/aws.svg",
+               "https://sparecores.com/assets/images/vendors/../../../x.svg",
+               "https://sparecores.com/assets/images/vendors/aws.png",
+               "https://sparecores.com/assets/images/vendors/aws.svg?x=1",
+               "https://sparecores.com/assets/images/vendors/aws.svg\n",
+               42, ["https://sparecores.com/assets/images/vendors/aws.svg"], None]
+        rows = [{"vendor_id": "ok", "name": "Ok", "logo": good}]
+        rows += [{"vendor_id": f"bad{i}", "name": "Bad", "logo": v} for i, v in enumerate(bad)]
+        with self.keeper_rows(rows):
+            info = c.vendor_info()
+        self.assertEqual(info["ok"]["logo"], good)
+        self.assertEqual([info[f"bad{i}"]["logo"] for i in range(len(bad))], [None] * len(bad))
+
+    def test_vendor_info_when_keeper_is_down(self):
+        with mock.patch.object(c.urllib.request, "urlopen", side_effect=OSError):
+            self.assertEqual(c.vendor_info(), {})
 
 
 class FakeAPI:
@@ -146,6 +171,14 @@ class Output(unittest.TestCase):
         self.assertEqual(len(doc["active"]), 1)
         for secret in ("SECRET", "ip-10-1-2-3", "nc-", "eu-central-1a", "run-secret-id", "TOKEN", "script", "10.1.2.3"):
             self.assertNotIn(secret, body)
+
+    def test_vendor_logo_published_or_null(self):
+        logo = "https://sparecores.com/assets/images/vendors/aws.svg"
+        with_info = c.build(FakeAPI([]), FakeRepo(), {"aws": {"name": "Amazon Web Services", "logo": logo}}, NOW)
+        without = c.build(FakeAPI([]), FakeRepo(), {}, NOW)
+        aws = next(v for v in with_info["vendors"] if v["vendor"] == "aws")
+        self.assertEqual((aws["name"], aws["logo"]), ("Amazon Web Services", logo))
+        self.assertTrue(all(v["logo"] is None and v["name"] == v["vendor"] for v in without["vendors"]))
 
     def test_only_allowlisted_keys(self):
         a = c.build(FakeAPI([run()]), FakeRepo(), {}, NOW)["active"][0]
@@ -275,7 +308,7 @@ class Main(unittest.TestCase):
                 mock.patch.object(c, "S3Object") as s3, mock.patch.object(c, "write_file") as write, \
                 mock.patch.object(c, "DumpDir", return_value=FakeAPI([])), \
                 mock.patch.object(c, "ResultsRepo", return_value=repo), \
-                mock.patch.object(c, "vendor_names", return_value={}):
+                mock.patch.object(c, "vendor_info", return_value={}):
             c.main()
         return s3, write
 

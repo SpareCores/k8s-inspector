@@ -13,8 +13,6 @@ ASSET_CACHE="public, max-age=86400"
 # pattern|content type|cache control, in upload order: assets first, then css and js, then html last, so a page that
 # goes live never points at a file that is not there yet.
 TYPES=(
-  "assets/*.png|image/png|$ASSET_CACHE"
-  "assets/*.svg|image/svg+xml|$ASSET_CACHE"
   "assets/*.woff2|font/woff2|$ASSET_CACHE"
   "assets/*.txt|text/plain; charset=utf-8|$ASSET_CACHE"  # font licenses
   "*.css|text/css; charset=utf-8|$PAGE_CACHE"
