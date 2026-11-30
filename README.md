@@ -16,6 +16,7 @@ object storage, and commits the results to git. Benchmark nodes run no agent, no
 - [Documentation map](docs/index.md)
 - [Architecture overview](docs/explanation/overview.md)
 - [Roadmap](docs/roadmap.md) and [decisions](docs/decisions.md)
+- [Changelog](CHANGELOG.md) of changes that can affect benchmark results
 
 ## Components
 
