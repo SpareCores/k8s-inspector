@@ -1,0 +1,126 @@
+name: status-page
+
+on:
+  push:
+    branches: [main]
+    paths: ["status-page/**", ".github/workflows/status-page.yml"]
+  pull_request:
+    paths: ["status-page/**", ".github/workflows/status-page.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: status-page
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: python3 -I -m unittest discover -s tests -v
+      # botocore is a test dependency only: it checks the collector's SigV4 signer and never enters the image.
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/sigv4"
+          "$RUNNER_TEMP/sigv4/bin/pip" install --quiet botocore==1.35.99
+          "$RUNNER_TEMP/sigv4/bin/python" -I tests/sigv4_vs_botocore.py
+
+  # Built once per architecture on a native runner, like the images in ci.yml. On pushes, `image` joins the
+  # per-architecture images into the tags.
+  image-build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.platform.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - if: github.event_name == 'push'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: status-page
+          platforms: linux/${{ matrix.platform.arch }}
+          # Pushed untagged; pull requests only build.
+          outputs: type=image,name=ghcr.io/sparecores/benchmark-status-collector,push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' }}
+          cache-from: type=gha,scope=benchmark-status-collector-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=benchmark-status-collector-${{ matrix.platform.arch }}
+      - if: github.event_name == 'push'
+        run: mkdir digests && touch "digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digest.benchmark-status-collector.${{ matrix.platform.arch }}
+          path: digests/*
+          retention-days: 1
+
+  image:
+    if: github.event_name == 'push'
+    needs: image-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digest.benchmark-status-collector.*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - working-directory: digests
+        run: |
+          image=ghcr.io/sparecores/benchmark-status-collector
+          sources=()
+          for digest in *; do sources+=("$image@sha256:$digest"); done
+          docker buildx imagetools create --tag "$image:main" --tag "$image:$GITHUB_SHA" "${sources[@]}"
+
+  # Environment variables are only visible to the steps of a job that uses the environment, so the `gate` step
+  # decides: with `AWS_ROLE_ARN` unset (the infrastructure is not deployed yet) every later step is skipped.
+  deploy-site:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: benchmark-status
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - id: gate
+        run: |
+          if [ -n "$AWS_ROLE_ARN" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::AWS_ROLE_ARN is not set in the benchmark-status environment; skipping the site deploy"; fi
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - if: steps.gate.outputs.enabled == 'true'
+        run: status-page/deploy.sh
+        env:
+          SITE_BUCKET: ${{ vars.SITE_BUCKET }}
+          SITE_DISTRIBUTION_ID: ${{ vars.SITE_DISTRIBUTION_ID }}
+          SITE_URL: ${{ vars.SITE_URL }}
