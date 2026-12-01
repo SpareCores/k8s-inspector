@@ -323,9 +323,9 @@ tasks:
       - ghcr.io/sparecores/benchmark-vllm-cpu:main
       - ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main
     digests:
-      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:33b98123b284cc01ca2b07496624391599d3c6b6b4a5449d906adc214fbc13ec
-      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:85b675222608a386c48c41246c86d24f27c687e1e47d2d3ebd6ab9d727012113
-      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:2128bf3538b8414bd3b8dfb0351ac95be541ef0b2547fc4acacbc0bf859cdfc9
+      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:d31890b37d03ff4abb02c1a656b00bb5b716c3433a39cf722a51fa5047e4e3d2
+      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:751c2794725cb17db6577b1958c2c38cf4e3aef24f544c7466a7bcb781ae80c1
+      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:425a3b178fa9a000da16172dfc73046e546209a196ccc8971f5ab4463d6443f2
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     command: null
     version_command: --version

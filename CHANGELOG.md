@@ -4,6 +4,12 @@ Changes that can affect benchmark results or how to read them, newest first, one
 
 ## 2026-12-01
 
+The vLLM images now come from sc-images#50 (tuning_version 9 → 10).
+
+- Each GuideLLM sweep now starts with two warm-up requests, and slow models get longer stages so each fits 8 requests (at most 600 s per stage, within the 2-hour task limit).
+- This fixes the qwen-0.5b chat "Invalid rates in sweep" abort and the 0 ms synchronous latencies.
+- Breaking: slow models' vLLM results from tuning_version 10 are not comparable with earlier ones.
+
 The vLLM images (benchmark-vllm-gpu, -cpu, -cpu-avx2) now download the model weights before the server starts (sc-images#49).
 
 - gemma-2b runs again on 32 GiB CPU hosts, where its KV cache allocation used to fail.
