@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Benchmark status · Spare Cores</title>
+  <meta name="description" content="What the Spare Cores benchmark cluster is running now, and what it has benchmarked so far.">
+  <link rel="icon" type="image/png" href="https://sparecores.com/assets/images/logos/favicon-32x32.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="content header-row">
+      <a href="https://sparecores.com" class="logo-link"><img src="https://sparecores.com/assets/images/logos/logo_header.png" alt="Spare Cores" class="logo" width="284" height="48"></a>
+      <span class="header-tag mono">benchmark<span class="accent">_</span>status</span>
+    </div>
+  </header>
+
+  <main class="content gutter">
+    <section class="intro">
+      <h1><span class="live-dot" id="live-dot" aria-hidden="true"></span>Benchmark status</h1>
+      <p class="lead">Spare Cores benchmarks cloud servers on a multi-cloud Kubernetes cluster: it starts each server type, runs the
+        benchmark suite and publishes the results as open data. This page shows what the cluster is doing now and what it has done so far.</p>
+      <p class="meta" id="freshness">Loading…</p>
+    </section>
+
+    <section class="tiles" aria-label="Summary">
+      <div class="sc-card tile"><div class="tile-value" id="t-active">–</div><div class="tile-label">running now</div></div>
+      <div class="sc-card tile"><div class="tile-value" id="t-queued">–</div><div class="tile-label">queued</div></div>
+      <div class="sc-card tile"><div class="tile-value" id="t-week">–</div><div class="tile-label">runs finished in 7 days</div></div>
+      <div class="sc-card tile"><div class="tile-value" id="t-servers">–</div><div class="tile-label">server types with results</div></div>
+      <div class="sc-card tile"><div class="tile-value" id="t-coverage">–</div><div class="tile-label">of types we can run covered</div></div>
+    </section>
+
+    <section class="block">
+      <h2>Now</h2>
+      <div id="now"></div>
+    </section>
+
+    <section class="block">
+      <h2>Finished runs, last 14 days</h2>
+      <div class="sc-card chart-card">
+        <div class="chart" id="chart" role="img" aria-label="Benchmark runs finished per day"></div>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>Coverage by cloud</h2>
+      <p class="hint">Can run: server types the cluster can start today, within our quotas. Covered: of those, the types
+        with at least one successful published result. All time: every server type with successful results, including
+        types the cluster can no longer start. The <a href="https://sparecores.com/navigator/benchmark-coverage">benchmark coverage</a> page
+        counts against every priced server type in the catalog instead.</p>
+      <div class="table-wrap"><table class="sc-table" id="coverage">
+        <thead><tr><th>Cloud</th><th class="num">Can run</th><th class="num">Covered</th><th class="bar-col">Coverage</th>
+          <th class="num">All time</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <section class="block">
+      <h2>Last 7 days by cloud</h2>
+      <p class="hint">Spot share is the share of finished runs that ended on spot capacity. A spot reclaim is a spot server
+        the cloud took back mid-run; the run then retries. Median run time counts completed runs only.</p>
+      <div class="table-wrap"><table class="sc-table" id="week">
+        <thead><tr><th>Cloud</th><th class="num">Completed</th><th class="num">Not completed</th><th class="num">On spot</th>
+          <th class="num">Spot reclaims</th><th class="num">Median run time</th><th class="num">New types</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <section class="block">
+      <h2>Server provisioning (last 30 days)</h2>
+      <p class="hint">Times are medians with the 90th percentile below; shares and rates show their counts below.
+        Fewer than 20 samples shows only the count (n).</p>
+      <div class="table-wrap"><table class="sc-table" id="provisioning">
+        <thead><tr><th>Cloud</th><th class="num">Start time, spot</th><th class="num">Start time, on-demand</th>
+          <th class="num">Spot wait</th><th class="num">Types without spot</th><th class="num">Interruptions per 100 h</th>
+          <th class="num">Spot completed</th><th class="num">Launches hitting no capacity</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <details class="defs">
+        <summary>How these are measured</summary>
+        <ul>
+          <li><b>Start time</b>: from asking the cloud for a server to the node being ready in the cluster, in three parts:
+            the cloud's API call (API), the machine booting (boot) and the node joining the cluster (join). Some clouds
+            answer the API call only after the machine has booted; their boot shows as 0 s.</li>
+          <li><b>Spot wait</b>: for a server type that got spot, the time from its first spot try (possibly in an earlier
+            run that found none) until the cloud launched the node. Replacement servers after an interruption and types
+            that never got spot are not in it.</li>
+          <li><b>Types without spot</b>: of the server types we tried to get on spot, how many got no spot server because
+            the cloud had no spot capacity. A type counts as tried when it got a spot server, or a launch found no spot
+            capacity. Spot launches the cloud refused as unsupported are not counted. Each type counts once, however
+            often it was retried.</li>
+          <li><b>Interruptions per 100 h</b>: spot servers the cloud took back, per 100 hours of spot server time. Shown
+            from 50 hours of spot time.</li>
+          <li><b>Spot completed</b>: the share of spot servers that stayed until their run finished.</li>
+          <li><b>Launches hitting no capacity</b>: the share of launches in which the cloud refused at least one offered
+            region, zone or type for lack of capacity (spot and on-demand together). One launch can try many offerings.
+            Launches given up without a published record, such as on-demand capacity deferrals and spot launches
+            held back for quota, are not included.</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="block">
+      <h2>New this week</h2>
+      <p class="hint" id="new-count"></p>
+      <div class="table-wrap"><table class="sc-table" id="new">
+        <thead><tr><th>First result</th><th>Cloud</th><th>Server type</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <section class="block">
+      <h2>Recently finished</h2>
+      <div class="table-wrap"><table class="sc-table" id="recent">
+        <thead><tr><th>Finished</th><th>Cloud</th><th>Server type</th><th>Outcome</th><th class="num">Tasks</th>
+          <th class="num">Duration</th><th>Capacity</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="content gutter footer-row">
+      <p>Results are open data in <a href="https://github.com/SpareCores/sc-inspector-data">sc-inspector-data</a> and
+        browsable on <a href="https://sparecores.com">sparecores.com</a>.</p>
+      <p class="muted">© Spare Cores <span class="accent">|</span> Updated every minute. No cookies, no tracking.</p>
+    </div>
+  </footer>
+</body>
+</html>
