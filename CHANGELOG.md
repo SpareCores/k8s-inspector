@@ -4,6 +4,8 @@ Changes that can affect benchmark results or how to read them, newest first, one
 
 ## 2026-12-02
 
+The openssl task now records the version of the benchmarked OpenSSL (3.4.0, /opt/openssl) instead of the system OpenSSL. Since 2026-08-28 the recorded version was 3.0.13 although 3.4.0 was benchmarked; the affected sc-inspector-data meta.json files are corrected separately (no reruns).
+
 An interrupted task whose wrapper exits 0 on SIGTERM (resource-tracker) is now recorded as cancelled instead of a success with partial output.
 
 ## 2026-12-01

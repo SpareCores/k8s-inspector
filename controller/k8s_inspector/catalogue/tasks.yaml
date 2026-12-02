@@ -205,7 +205,7 @@ tasks:
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: openssl.sh
     version_command: |-
-      bash -c "openssl version | awk '{print $2}'"
+      bash -c "LD_LIBRARY_PATH=/opt/openssl/lib:/opt/openssl/lib64 /opt/openssl/bin/openssl version | awk '{print $2}'"
     timeout: 1h
     priority: 4
     parse: openssl
