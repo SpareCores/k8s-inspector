@@ -23,36 +23,42 @@ interface contract.
   Every statistic comes with its sample size `n`; the page shows a value only when `n` is at least 20 and otherwise
   only `n=<count>` (dimmed), so a small sample is never shown as a rate. A cloud without samples shows "–".
   - *Start time*, separately for spot and on-demand attempts that got a node (they have a `region`): `api_start` to
-    `node_ready`, median and p90, plus the median of each part: cloud API (`api_start` to `api_end`), boot (`api_end`
-    to `machine_start`), cluster join (`machine_start` to `node_ready`). An attempt with a missing or out-of-order
-    timestamp is left out. `n` is the number of attempts used.
-  - *Spot wait*: `capacity_wait_s` of spot attempts that got a node (median, p90, max). The controller computes it
-    (`cost.capacity_wait`): the seconds from the run's first try (or from the end of the previous attempt that had a
-    node) until the cloud launched the node (`api_end`). It is absent in older records, which are left out.
-  - *Spot unavailable*: of the runs that tried spot, the share that never ran on a spot node. A run tried spot when one of
-    its attempts is on spot, ended `SpotUnavailable` or `SpotRejected` (`runner._spot_unavailable`, `_spot_rejected`:
-    spot-only attempts that found no capacity, or whose spot launch the cloud refused), or offered a spot candidate in
-    its `launch_attempts` (a spot-allowed attempt that fell back to on-demand after a refused launch). It ran on spot
-    when any attempt is on spot and got a node. A run that got a spot node and was then interrupted counts as having run on
-    spot. A run whose record shows no sign of a spot try (on-demand from the start, or cancelled before any launch)
-    is not in the sample. `SpotUnavailable` runs are retried by the planner (one per slot, one a day at most), so a SKU
-    without spot shows up repeatedly.
+    `node_ready` whenever those two are in order, median and p90, plus the median of each part, always shown on the page
+    (no hover-only information): cloud API (`api_start` to `api_end`), boot (`api_end` to `machine_start`) and cluster
+    join (`machine_start` to `node_ready`). A cloud whose create call blocks until the machine boots reports
+    `machine_start` before `api_end` (Azure always, UpCloud often): its boot is 0 and its join counts from `api_end`. A part
+    that lacks a timestamp, or is still negative, is left out. `n` is the number of attempts with a total.
+  - *Spot wait*: `capacity_wait_s` of the spot attempt that got a run's first node (a later attempt that got a node
+    after an interruption is a replacement, not counted). The controller computes it (`cost.capacity_wait`): the seconds
+    from the run's first try, which is the SKU's first counted spot try when an earlier run found no spot, until the
+    cloud launched the node (`api_end`). Types that never got spot are not in it; it is absent in older records, which are
+    left out. Median and p90 only.
+  - *Types without spot*: server types, not runs, because a type without spot is retried in every slot. A type tried
+    spot in the window when it got a spot node (an attempt on spot with a node), had an attempt that ended
+    `SpotUnavailable` (`runner._spot_unavailable`: spot-only attempts with evidence of missing capacity), or had a spot
+    launch candidate in `launch_attempts` that failed with `InsufficientCapacity` or `ZoneUnusable`. It is without spot
+    when it did not get a spot node in the window. `SpotRejected`, spot candidates refused as `Unsupported` or
+    `InvalidOffering`, and spot attempts without a node and without `launch_attempts` (older `ProvisioningFailed`
+    records) say nothing about capacity and leave the type out. The page shows "x of y types".
   - *Interruptions*: for spot attempts that got a node, `SpotInterrupted` per 100 spot node-hours (node hours run from
-    `node_ready`, else `api_end`, to the attempt's `end`), and the share that ended `Completed` (`NodeLost` and failed
-    attempts are in neither count). `n` is the number of spot attempts.
-  - *Capacity errors*: launch tries refused for capacity over all launch tries, spot and on-demand together. A try is
-    one candidate (region, zone, type) SCarpenter asked the cloud for: `launch_attempts_tried` counts them, and a
-    `launch_attempts` entry whose `outcome` is `InsufficientCapacity` or `ZoneUnusable` (`runner.CAPACITY_CLASSES`) was
-    refused for capacity; `QuotaExceeded`, `Unsupported`, `Fatal` and the rest are not. A record keeps at most 50 failed
-    candidates, so the share can be slightly low for an attempt with more. Attempts without `launch_attempts_tried` are
-    left out.
+    `node_ready`, else `api_end`, to the attempt's `end`), shown only from 50 node-hours and 20 spot attempts, and the share
+    of those attempts that ended `Completed` (`NodeLost` and failed attempts are in neither count).
+  - *Launches hitting no capacity*: of the attempts with `launch_attempts_tried` (a launch is one attempt's NodeClaim
+    Creates), the share with at least one `launch_attempts` entry whose `outcome` is `InsufficientCapacity` or
+    `ZoneUnusable` (`runner.CAPACITY_CLASSES`), spot and on-demand together. It counts launches, not tries, because one
+    launch sweeps up to 35 zones (AWS) or 9 offerings (OCI). `QuotaExceeded`, `Unsupported`, `Fatal` and the rest do not
+    count. Launches the controller gave up without a record, such as on-demand capacity deferrals (`_defer_launch`)
+    and spot launches held back for quota (`quota_busy`), are not in any record and so not in this share.
 - **Waves**: clusters of run activity over all records, newest first (at most 20). A run is active from its first
   `api_start` (else its first try; its end when it has neither) to the end of its last attempt. A new wave starts when
-  the next run starts more than 24 hours after the latest end so far, so a long run keeps its wave open. Per wave: start,
+  the next run starts more than 24 hours after the latest end so far, so a long run keeps its wave open; a run longer than
+  7 days is a bad record and is skipped. Per wave: start,
   end, completed runs (`phase` Done), failed runs (`phase` Failed, not counting runs that only found no spot capacity,
   which also end Failed, and not cancelled runs), new types (types whose first successful task result falls between the
   wave's start and end), the share of runs that ended on spot (among runs whose last attempt has a capacity type) and spot
-  reclaims. The latest wave is ongoing while runs are active (BenchmarkRuns) or it ended less than 24 hours ago.
+  reclaims. The latest wave is ongoing when it ended less than 24 hours ago, or an active run (BenchmarkRun) started or was
+  queued less than 24 hours after its end; the page then measures its duration to now, and shows durations over 48 hours
+  in days.
 - **New this week**: types whose earliest successful task result is less than 7 days old (newest 50 listed). Task
   results are overwritten on a rerun, so a type whose every task was rerun this week also shows as new. Reruns of all
   tasks are rare, so this is accepted.
@@ -136,7 +142,7 @@ site deploy only keys outside `data/`.
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
 | `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
-| `reliability[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`, `maxS`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotRuns`, `spotRunsWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launchTries`, `capacityErrors`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
+| `reliability[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotTypes`, `spotTypesWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launches`, `launchesNoCapacity`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
 | `waves[]` | `start`, `end` as times to the minute; `runsDone`, `runsFailed`, `newTypes`, `spotRuns`, `capacityKnown`, `spotReclaims`: computed counts; `ongoing`: boolean |
 
 The schema number changes only when a field changes meaning or goes away; new fields are additive, and the page treats a
@@ -210,7 +216,7 @@ an empty history.
   blobs not seen before. `GIT_NO_LAZY_FETCH=1` stops git from fetching anything else one object at a time.
 - Settings: `core.hooksPath=/dev/null`, HTTPS only, `transfer.fsckObjects=true`, no system or user config,
   `HOME=/nonexistent`. Submodules and LFS are never used.
-- Limits: 256 KB per record and 64 KB per task result (checked from the blob size before parsing), at most 100k
+- Limits: 256 KB per record and 64 KB per task result (checked from the blob size before parsing; a file that does not parse, or is nested too deeply to, is skipped), at most 100k
   records and 500k task results, and the scratch volume's size limit as the hard byte cap. The repo is cloned again once a
   day.
 

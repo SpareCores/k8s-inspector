@@ -5,6 +5,7 @@
 const REFRESH_MS = 60_000;
 const STALE_MIN = 10;
 const MIN_SAMPLES = 20; // a statistic over fewer samples shows its count instead of a value
+const MIN_NODE_HOURS = 50; // the interruption rate needs this much spot server time as well
 const MAX_STATUS_BYTES = 1024 * 1024; // the collector caps it at 512 KB; anything bigger is not ours
 const VENDOR_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const LOGO_RE = /^https:\/\/sparecores\.com\/assets\/images\/vendors\/[a-z0-9-]{1,40}\.svg$/; // same pattern as the collector
@@ -222,37 +223,45 @@ function fmtSeconds(s) {
   return `${(s / 3600).toFixed(1)} h`;
 }
 
-// A table cell for a statistic over n samples: the value with an optional smaller line below, or only "n=<count>"
-// (dimmed) while the sample is too small to show a rate or a percentile.
-function statCell(n, value, sub, title) {
+// A table cell for a statistic over n samples: the value with smaller lines below it, or only "n=<count>" (dimmed)
+// while the sample is too small to show a rate or a percentile. Nothing is hidden in a tooltip.
+function statCell(n, value, subs, enough = n >= MIN_SAMPLES) {
   const td = el("td", "num");
-  if (title) td.title = title;
   if (!n) { td.textContent = "–"; return td; }
-  if (n < MIN_SAMPLES) { td.className = "num dim"; td.textContent = `n=${n}`; return td; }
+  if (!enough) { td.className = "num dim"; td.textContent = `n=${n}`; return td; }
   td.append(value);
-  if (sub) td.append(el("span", "sub", sub));
+  for (const sub of subs || []) td.append(el("span", "sub", sub));
   return td;
 }
 
 function startCell(s) {
-  const parts = `Cloud API ${fmtSeconds(s.apiS)} · boot ${fmtSeconds(s.bootS)} · cluster join ${fmtSeconds(s.joinS)} (medians)`;
-  return statCell(s.n, fmtSeconds(s.medianS), `p90 ${fmtSeconds(s.p90S)}`, parts);
+  const parts = `API ${fmtSeconds(s.apiS)} · boot ${fmtSeconds(s.bootS)} · join ${fmtSeconds(s.joinS)}`;
+  return statCell(s.n, fmtSeconds(s.medianS), [`p90 ${fmtSeconds(s.p90S)}`, parts]);
 }
 
 function renderReliability(d) {
   const body = document.querySelector("#reliability tbody");
   body.replaceChildren();
-  const rows = [...d.reliability].sort((a, b) => (b.startSpot.n + b.startOnDemand.n) - (a.startSpot.n + a.startOnDemand.n));
+  const rows = d.reliability.filter(v => v && v.startSpot && v.startOnDemand && v.spotWait);
+  rows.sort((a, b) => (b.startSpot.n + b.startOnDemand.n) - (a.startSpot.n + a.startOnDemand.n));
   for (const v of rows) {
-    const per100h = v.spotNodeHours > 0 ? (100 * v.spotInterrupted / v.spotNodeHours).toFixed(1) : "–";
-    add(body, add(el("tr"), add(el("td"), vendorCell(v.vendor)),
-      startCell(v.startSpot), startCell(v.startOnDemand),
-      statCell(v.spotWait.n, fmtSeconds(v.spotWait.medianS), `p90 ${fmtSeconds(v.spotWait.p90S)} · max ${fmtSeconds(v.spotWait.maxS)}`),
-      statCell(v.spotRuns, pctOf(v.spotRunsWithoutSpot, v.spotRuns), `${fmtInt(v.spotRunsWithoutSpot)} of ${fmtInt(v.spotRuns)} runs`),
-      statCell(v.spotAttempts, per100h, `${fmtInt(v.spotInterrupted)} in ${fmtInt(Math.round(v.spotNodeHours))} h`),
-      statCell(v.spotAttempts, pctOf(v.spotCompleted, v.spotAttempts), `of ${fmtInt(v.spotAttempts)} spot servers`),
-      statCell(v.launchTries, pctOf(v.capacityErrors, v.launchTries), `of ${fmtInt(v.launchTries)} launch tries`)));
+    try {
+      const per100h = v.spotNodeHours > 0 ? (100 * v.spotInterrupted / v.spotNodeHours).toFixed(1) : "–";
+      add(body, add(el("tr"), add(el("td"), vendorCell(v.vendor)),
+        startCell(v.startSpot), startCell(v.startOnDemand),
+        statCell(v.spotWait.n, fmtSeconds(v.spotWait.medianS), [`p90 ${fmtSeconds(v.spotWait.p90S)}`]),
+        statCell(v.spotTypes, pctOf(v.spotTypesWithoutSpot, v.spotTypes), [`${fmtInt(v.spotTypesWithoutSpot)} of ${fmtInt(v.spotTypes)} types`]),
+        statCell(v.spotAttempts, per100h, [`${fmtInt(v.spotInterrupted)} in ${fmtInt(Math.round(v.spotNodeHours))} h`],
+          v.spotAttempts >= MIN_SAMPLES && v.spotNodeHours >= MIN_NODE_HOURS),
+        statCell(v.spotAttempts, pctOf(v.spotCompleted, v.spotAttempts), [`of ${fmtInt(v.spotAttempts)} spot servers`]),
+        statCell(v.launches, pctOf(v.launchesNoCapacity, v.launches), [`${fmtInt(v.launchesNoCapacity)} of ${fmtInt(v.launches)} launches`])));
+    } catch (e) { /* a malformed row is skipped */ }
   }
+}
+
+// Waves longer than two days are shown in days. An ongoing wave lasts until now.
+function waveDuration(minutes) {
+  return minutes >= 48 * 60 ? `${(minutes / 1440).toFixed(1)} days` : duration(minutes);
 }
 
 function renderWaves(d, now) {
@@ -263,14 +272,17 @@ function renderWaves(d, now) {
     td.colSpan = 8; body.append(add(tr, td)); return;
   }
   for (const w of d.waves) {
-    const started = el("td", null, ago(w.start, now));
-    started.title = w.start;
-    const ended = w.ongoing ? add(el("td"), el("span", "badge", "ongoing")) : el("td", null, ago(w.end, now));
-    if (!w.ongoing) ended.title = w.end;
-    const minutes = Math.max(0, Math.round((Date.parse(w.end) - Date.parse(w.start)) / 60000));
-    add(body, add(el("tr"), started, ended, el("td", "num", duration(minutes)), el("td", "num", fmtInt(w.runsDone)),
-      el("td", "num", w.runsFailed ? fmtInt(w.runsFailed) : "–"), el("td", "num", w.newTypes ? fmtInt(w.newTypes) : "–"),
-      el("td", "num", pctOf(w.spotRuns, w.capacityKnown)), el("td", "num", w.spotReclaims ? fmtInt(w.spotReclaims) : "–")));
+    try {
+      const started = el("td", null, ago(w.start, now));
+      started.title = w.start;
+      const ended = w.ongoing ? add(el("td"), el("span", "badge", "ongoing")) : el("td", null, ago(w.end, now));
+      if (!w.ongoing) ended.title = w.end;
+      const last = w.ongoing ? now : Date.parse(w.end);
+      const minutes = Math.max(0, Math.round((last - Date.parse(w.start)) / 60000));
+      add(body, add(el("tr"), started, ended, el("td", "num", waveDuration(minutes)), el("td", "num", fmtInt(w.runsDone)),
+        el("td", "num", w.runsFailed ? fmtInt(w.runsFailed) : "–"), el("td", "num", w.newTypes ? fmtInt(w.newTypes) : "–"),
+        el("td", "num", pctOf(w.spotRuns, w.capacityKnown)), el("td", "num", w.spotReclaims ? fmtInt(w.spotReclaims) : "–")));
+    } catch (e) { /* a malformed row is skipped */ }
   }
 }
 
@@ -314,6 +326,11 @@ function renderFreshness(d, now) {
   if (age > STALE_MIN) p.textContent += " · this data is out of date";
 }
 
+// A shape change in one section must not blank the page: the section stays as it was, the others render.
+function section(render) {
+  try { render(); } catch (e) { /* this section is left empty */ }
+}
+
 async function load() {
   try {
     const resp = await fetch("data/status.json", { cache: "no-cache", credentials: "omit" });
@@ -326,9 +343,12 @@ async function load() {
     const now = Date.now();
     names = new Map(d.vendors.map(v => [v.vendor, v.name]));
     logos = new Map(d.vendors.map(v => [v.vendor, v.logo]));
-    d.reliability = d.reliability || []; // collectors from before these two sections do not send them
-    d.waves = d.waves || [];
-    renderTiles(d); renderNow(d, now); renderChart(d); renderCoverage(d); renderWeek(d); renderReliability(d); renderWaves(d, now); renderNew(d, now); renderRecent(d, now); renderFreshness(d, now);
+    // collectors from before these two sections do not send them
+    d.reliability = Array.isArray(d.reliability) ? d.reliability : [];
+    d.waves = Array.isArray(d.waves) ? d.waves : [];
+    renderTiles(d); renderNow(d, now); renderChart(d); renderCoverage(d); renderWeek(d);
+    section(() => renderReliability(d)); section(() => renderWaves(d, now));
+    renderNew(d, now); renderRecent(d, now); renderFreshness(d, now);
   } catch (e) {
     const p = document.getElementById("freshness");
     p.textContent = "Status data is not available right now.";

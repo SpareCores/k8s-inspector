@@ -62,6 +62,7 @@ WAVE_GAP = dt.timedelta(hours=24)  # no run active for longer than this starts a
 WAVE_LIMIT = 20
 MAX_ATTEMPTS = 50  # attempts read from one record
 MAX_SECONDS = 90 * 86400
+MAX_RUN = dt.timedelta(days=7)  # a longer run is a bad record: it must not merge a wave with all history
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
 
 MAX_RECORD_BYTES = 256 * 1024
@@ -354,7 +355,7 @@ class ResultsRepo:
                 continue
             try:
                 yield oid, json.loads(blob)
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: JSON nested deeper than the parser allows
                 log("file skipped: ValueError")
 
 
@@ -423,9 +424,23 @@ def clean_attempt(a):
         "end": parse_time(a.get("end")),
         "waitS": seconds(a.get("capacity_wait_s")),
         "tries": small_int(a.get("launch_attempts_tried"), 1000),
-        "capacityErrors": sum(1 for x in candidates if x.get("outcome") in CAPACITY_ERRORS),
-        "spotCandidate": any(x.get("capacity_type") == "spot" for x in candidates),
+        # a launch (one NodeClaim's Create) that hit at least one candidate refused for capacity
+        "capacityHit": any(x.get("outcome") in CAPACITY_ERRORS for x in candidates),
+        "spotCapacityFailed": any(x.get("capacity_type") == "spot" and x.get("outcome") in CAPACITY_ERRORS
+                                  for x in candidates),
     }
+
+
+def clean_attempts(attempts):
+    """The cleaned attempts of a run. `firstNode` marks the attempt that got the run's first node: a later one that
+    got a node again after an interruption waited for a replacement, not for the run's first server."""
+    out, had_node = [], False
+    for a in attempts:
+        clean = clean_attempt(a)
+        clean["firstNode"] = clean["node"] and not had_node
+        had_node = had_node or clean["node"]
+        out.append(clean)
+    return out
 
 
 def clean_record(rec):
@@ -451,7 +466,7 @@ def clean_record(rec):
         "tasks": sum(1 for t in plan if match(TASK_RE, t)),
         "capacity": one_of(CAPACITY, attempts[-1].get("capacity_type")),
         "spotReclaims": sum(1 for a in attempts if a.get("outcome") == "SpotInterrupted"),
-        "attempts": [clean_attempt(a) for a in attempts[:MAX_ATTEMPTS]],
+        "attempts": clean_attempts(attempts[:MAX_ATTEMPTS]),
     }
 
 
@@ -465,28 +480,26 @@ def percentile(values, p):
     return round(ranked[max(0, -(-len(ranked) * p // 100) - 1)])
 
 
-def tried_spot(run):
-    """The run tried to get a spot node: an attempt on spot, one that ended without spot capacity, or one that
-    offered a spot candidate to the cloud (a fallback to on-demand after a refused launch)."""
-    return any(a["capacity"] == "spot" or a["outcome"] in NO_SPOT_OUTCOMES or a["spotCandidate"] for a in run["attempts"])
-
-
-def got_spot(run):
-    return any(a["capacity"] == "spot" and a["node"] for a in run["attempts"])
-
-
 def start_times(attempts):
-    """Time to start a server, in seconds, of attempts that got a node: api_start to node_ready (total), and its three
-    parts: cloud API (api_start to api_end), boot (api_end to machine_start), cluster join (machine_start to node_ready).
-    An attempt with a missing or out-of-order timestamp is left out."""
-    marks = [[a["apiStart"], a["apiEnd"], a["machineStart"], a["ready"]] for a in attempts]
-    marks = [m for m in marks if all(m) and m == sorted(m)]
-
-    def part(i, j):
-        return [(m[j] - m[i]).total_seconds() for m in marks]
-
-    return {"n": len(marks), "medianS": percentile(part(0, 3), 50), "p90S": percentile(part(0, 3), 90),
-            "apiS": percentile(part(0, 1), 50), "bootS": percentile(part(1, 2), 50), "joinS": percentile(part(2, 3), 50)}
+    """Time to start a server, in seconds, of attempts that got a node: api_start to node_ready (total) whenever those
+    two are in order, and its parts: cloud API (api_start to api_end), boot (api_end to machine_start) and cluster join
+    (machine_start to node_ready). A cloud whose create call blocks until the machine boots reports machine_start before
+    api_end: its boot is 0 and the join counts from api_end. A part that is still negative or lacks a timestamp is
+    left out."""
+    total, api, boot, join = [], [], [], []
+    for a in attempts:
+        start, launched, booted, ready = a["apiStart"], a["apiEnd"], a["machineStart"], a["ready"]
+        if not (start and ready and ready >= start):
+            continue
+        total.append((ready - start).total_seconds())
+        if launched and launched >= start:
+            api.append((launched - start).total_seconds())
+        if launched and booted:
+            boot.append(max((booted - launched).total_seconds(), 0))
+            if ready >= max(launched, booted):
+                join.append((ready - max(launched, booted)).total_seconds())
+    return {"n": len(total), "medianS": percentile(total, 50), "p90S": percentile(total, 90),
+            "apiS": percentile(api, 50), "bootS": percentile(boot, 50), "joinS": percentile(join, 50)}
 
 
 def reliability(records, vendor, now):
@@ -495,12 +508,16 @@ def reliability(records, vendor, now):
     what is large enough to show."""
     since = now - dt.timedelta(days=RELIABILITY_DAYS)
     runs = [r for r in records if r["vendor"] == vendor and r["endedAt"] >= since]
-    attempts = [a for r in runs for a in r["attempts"] if a["end"] and a["end"] >= since]
+    pairs = [(r["sku"], a) for r in runs for a in r["attempts"] if a["end"] and a["end"] >= since]
+    attempts = [a for _, a in pairs]
     spot = [a for a in attempts if a["capacity"] == "spot" and a["node"]]
     on_demand = [a for a in attempts if a["capacity"] == "on-demand" and a["node"]]
-    waits = [a["waitS"] for a in spot if a["waitS"] is not None]
-    spot_runs = [r for r in runs if tried_spot(r)]
-    tries = [a for a in attempts if a["tries"]]
+    waits = [a["waitS"] for a in spot if a["firstNode"] and a["waitS"] is not None]
+    # Server types that tried spot: got a spot node, or found no spot capacity (a SpotUnavailable attempt, or a spot
+    # candidate refused for capacity). A type without spot is retried in every slot, so types count, not runs.
+    got_spot = {sku for sku, a in pairs if a["capacity"] == "spot" and a["node"]}
+    tried = got_spot | {sku for sku, a in pairs if a["outcome"] == "SpotUnavailable" or a["spotCapacityFailed"]}
+    launches = [a for a in attempts if a["tries"]]
     # Node hours: from the node being ready (else launched) to the end of the attempt.
     node_hours = 0.0
     for a in spot:
@@ -511,27 +528,28 @@ def reliability(records, vendor, now):
         "vendor": vendor,
         "startSpot": start_times(spot),
         "startOnDemand": start_times(on_demand),
-        "spotWait": {"n": len(waits), "medianS": percentile(waits, 50), "p90S": percentile(waits, 90),
-                     "maxS": round(max(waits)) if waits else None},
-        "spotRuns": len(spot_runs),
-        "spotRunsWithoutSpot": sum(1 for r in spot_runs if not got_spot(r)),
+        "spotWait": {"n": len(waits), "medianS": percentile(waits, 50), "p90S": percentile(waits, 90)},
+        "spotTypes": len(tried),
+        "spotTypesWithoutSpot": len(tried - got_spot),
         "spotAttempts": len(spot),
         "spotInterrupted": sum(1 for a in spot if a["outcome"] == "SpotInterrupted"),
         "spotCompleted": sum(1 for a in spot if a["outcome"] == "Completed"),
         "spotNodeHours": round(node_hours, 1),
-        "launchTries": sum(a["tries"] for a in tries),
-        "capacityErrors": sum(min(a["capacityErrors"], a["tries"]) for a in tries),
+        "launches": len(launches),
+        "launchesNoCapacity": sum(1 for a in launches if a["capacityHit"]),
     }
 
 
 # ---------- waves ----------
 
-def waves(records, benchmarked, active_now, now):
+def waves(records, benchmarked, active_since, now):
     """Clusters of run activity, newest first. A wave starts when no run was active for more than WAVE_GAP: the next
     run starts that long after the latest end so far. A run is active from its start (its end when it has none) to its
-    end. A type is new in the wave its first successful task result falls into. The latest wave is ongoing while runs
-    are active or it ended less than WAVE_GAP ago."""
-    runs = sorted(records, key=lambda r: r["startedAt"] or r["endedAt"])
+    end; a run longer than MAX_RUN is a bad record and is skipped. A type is new in the wave its first successful task
+    result falls into. The latest wave is ongoing when it ended less than WAVE_GAP ago or an active run (`active_since`:
+    when each started or was queued) began less than WAVE_GAP after its end."""
+    runs = [r for r in records if not r["startedAt"] or r["endedAt"] - r["startedAt"] <= MAX_RUN]
+    runs.sort(key=lambda r: r["startedAt"] or r["endedAt"])
     groups = []
     for r in runs:
         if groups and (r["startedAt"] or r["endedAt"]) - groups[-1]["end"] <= WAVE_GAP:
@@ -557,8 +575,9 @@ def waves(records, benchmarked, active_now, now):
             "spotReclaims": sum(r["spotReclaims"] for r in g["runs"]),
             "ongoing": False,
         })
-    if out and (active_now or now - groups[-1]["end"] < WAVE_GAP):
-        out[0]["ongoing"] = True
+    if groups:
+        last = groups[-1]["end"]
+        out[0]["ongoing"] = now - last < WAVE_GAP or any(t - last < WAVE_GAP for t in active_since)
     return out
 
 
@@ -583,6 +602,7 @@ def build(api, repo, info, now):
     order = {p: i for i, p in enumerate(ACTIVE_PHASES[::-1])}  # most advanced first
     active.sort(key=lambda a: (order[a["phase"]], a["startedAt"] or a["queuedAt"] or ""))
     offered = offered_types(api)
+    active_since = [t for a in active if (t := parse_time(a["startedAt"] or a["queuedAt"]))]
 
     finished = sorted(repo.records, key=lambda c: c["endedAt"], reverse=True)
     week = [c for c in finished if now - c["endedAt"] <= dt.timedelta(days=7)]
@@ -633,7 +653,7 @@ def build(api, repo, info, now):
         "newTypes": [{**n, "firstAt": iso_minute(n["firstAt"])} for n in new_types[:NEW_LIMIT]],
         "daily": [{"day": d, "byVendor": per_day[d]} for d in per_day],
         "reliability": [reliability(finished, v, now) for v in VENDORS],
-        "waves": waves(finished, repo.benchmarked, bool(active), now),
+        "waves": waves(finished, repo.benchmarked, active_since, now),
     }
 
 

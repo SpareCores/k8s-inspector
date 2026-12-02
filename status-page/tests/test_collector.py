@@ -247,14 +247,26 @@ class Reliability(unittest.TestCase):
         self.assertEqual(r["startSpot"], {"n": 1, "medianS": 90, "p90S": 90, "apiS": 10, "bootS": 20, "joinS": 60})
         self.assertEqual(r["startOnDemand"]["n"], 1)
 
-    def test_attempts_with_missing_or_misordered_times_are_left_out(self):
+    def test_create_call_that_blocks_until_boot_has_zero_boot(self):
+        # Azure-like: machine_start (5 s) precedes api_end (40 s); the join counts from api_end
+        a = attempt(5, api_end=(NOW - dt.timedelta(hours=5) + dt.timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    machine_start=(NOW - dt.timedelta(hours=5) + dt.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        s = self.rel(record(a))["startSpot"]
+        self.assertEqual((s["medianS"], s["apiS"], s["bootS"], s["joinS"]), (90, 40, 0, 50))
+
+    def test_total_needs_start_and_ready_in_order_parts_are_dropped_separately(self):
         good = record(attempt(5))
         no_ready = record(attempt(5, node_ready=None))
-        misordered = record(attempt(5, machine_start=ago(days=40)))
+        ready_before_start = record(attempt(5, node_ready=ago(days=40)))
+        odd_launch = record(attempt(5, api_end=ago(days=40)))  # api_end before api_start: no API part, boot and join are fine
+        no_machine = record(attempt(5, machine_start=None))
         no_node = record(attempt(5, outcome="ProvisioningFailed", region=None, api_end=None, machine_start=None, node_ready=None))
-        r = self.rel(good, no_ready, misordered, no_node)
-        self.assertEqual(r["startSpot"]["n"], 1)
-        self.assertEqual(r["spotAttempts"], 3, "the attempts with a node but odd times still count as spot servers")
+        r = self.rel(good, no_ready, ready_before_start, odd_launch, no_machine, no_node)
+        self.assertEqual(r["startSpot"]["n"], 3)
+        self.assertEqual(r["spotAttempts"], 5, "attempts with a node but odd times still count as spot servers")
+        only = self.rel(no_machine)["startSpot"]
+        self.assertEqual((only["medianS"], only["apiS"], only["bootS"], only["joinS"]), (90, 10, None, None))
+        self.assertIsNone(self.rel(odd_launch)["startSpot"]["apiS"])
 
     def test_window_is_30_days_by_attempt_end(self):
         old = record(attempt(24 * 31 + 1, end_ago=24 * 31))
@@ -263,37 +275,48 @@ class Reliability(unittest.TestCase):
         self.assertEqual(self.rel(edge)["spotAttempts"], 1)
 
     def test_on_demand_only_vendor_has_no_spot_numbers(self):
-        r = self.rel(record(attempt(3, capacity="on-demand", vendor="hcloud")), vendor="aws")
+        r = self.rel(record(attempt(3, capacity="on-demand"), vendor="hcloud"), vendor="hcloud")
+        self.assertEqual(r["startOnDemand"]["n"], 1)
         self.assertEqual(r["startSpot"]["n"], 0)
         self.assertIsNone(r["startSpot"]["medianS"])
-        self.assertEqual((r["spotRuns"], r["spotAttempts"], r["spotNodeHours"]), (0, 0, 0))
-        self.assertEqual(r["spotWait"], {"n": 0, "medianS": None, "p90S": None, "maxS": None})
-        self.assertEqual(self.rel(vendor="hcloud")["startOnDemand"]["n"], 0, "other vendors' runs are not mixed in")
+        self.assertEqual((r["spotTypes"], r["spotAttempts"], r["spotNodeHours"]), (0, 0, 0))
+        self.assertEqual(r["spotWait"], {"n": 0, "medianS": None, "p90S": None})
+        self.assertEqual(self.rel(record(attempt(3), vendor="aws"), vendor="hcloud")["startSpot"]["n"], 0,
+                         "other vendors' runs are not mixed in")
 
-    def test_spot_wait(self):
-        runs = [record(attempt(5 + i, capacity_wait_s=w)) for i, w in enumerate([10, 20, 30, 40, 1000])]
+    def test_spot_wait_counts_first_nodes_only(self):
+        runs = [record(attempt(10 + i, capacity_wait_s=w)) for i, w in enumerate([10, 20, 30, 40, 1000])]
         runs.append(record(attempt(3, capacity_wait_s=None)))  # an old record without the field
-        runs.append(record(attempt(3, capacity="on-demand", capacity_wait_s=5000)))  # on-demand waits are not spot waits
-        w = self.rel(*runs)["spotWait"]
-        self.assertEqual(w, {"n": 5, "medianS": 30, "p90S": 1000, "maxS": 1000})
+        runs.append(record(attempt(3, capacity="on-demand", capacity_wait_s=5000)))  # not a spot wait
+        # interrupted, then a replacement node: the second wait (9000 s) is a re-acquisition, not a first-node wait
+        runs.append(record(attempt(9, outcome="SpotInterrupted", end_ago=8.5, capacity_wait_s=50),
+                           attempt(8, capacity_wait_s=9000)))
+        # the first attempt got no node (waited, failed); the next one is the run's first node: it counts
+        runs.append(record(attempt(7, capacity=None, outcome="LaunchFailed", region=None, api_end=None, machine_start=None,
+                                   node_ready=None, capacity_wait_s=None), attempt(6, capacity_wait_s=60)))
+        self.assertEqual(self.rel(*runs)["spotWait"], {"n": 7, "medianS": 40, "p90S": 1000})
 
-    def test_spot_unavailable_rule(self):
-        no_spot = attempt(5, capacity=None, outcome="SpotUnavailable", region=None, api_end=None, machine_start=None,
-                          node_ready=None)
-        rejected = {**no_spot, "outcome": "SpotRejected"}
-        refused = attempt(5, capacity=None, outcome="LaunchFailed", region=None, api_end=None, machine_start=None,
-                          node_ready=None, launch_attempts=[{"capacity_type": "spot", "outcome": "Unsupported"}])
+    def test_spot_types_without_spot(self):
+        def bare(outcome, **extra):
+            return attempt(5, capacity=None, outcome=outcome, region=None, api_end=None, machine_start=None, node_ready=None,
+                           **extra)
+        spot_ice = {"capacity_type": "spot", "outcome": "InsufficientCapacity"}
+        spot_unsupported = {"capacity_type": "spot", "outcome": "Unsupported"}
         runs = [
-            record(no_spot, phase="Failed"),
-            record(rejected, phase="Failed"),
-            record(refused, attempt(4, capacity="on-demand")),  # fell back to on-demand
-            record(attempt(5)),  # ran on spot
-            record(attempt(5, outcome="SpotInterrupted"), attempt(4, capacity="on-demand")),  # got spot first
-            record(attempt(5, capacity="on-demand")),  # never asked for spot as far as the record says
-            record(attempt(5, capacity=None, outcome="Cancelled", region=None, api_end=None)),  # no sign of a spot try
+            record(bare("SpotUnavailable"), phase="Failed", sku="a-no-spot"),
+            record(bare("SpotUnavailable"), phase="Failed", sku="a-no-spot"),  # the same type again: counted once
+            record(bare("SpotRejected"), phase="Failed", sku="b-rejected"),  # a rejection is not missing capacity
+            record(bare("LaunchFailed", launch_attempts=[spot_unsupported]), attempt(4, capacity="on-demand"), sku="c-refused"),
+            record(bare("LaunchFailed", launch_attempts=[spot_ice]), attempt(4, capacity="on-demand"), sku="d-fell-back"),
+            record(attempt(5), sku="e-spot"),
+            record(bare("SpotUnavailable"), phase="Failed", sku="f-both"),
+            record(attempt(4), sku="f-both"),  # the type did get spot in the window
+            record(attempt(5, outcome="ProvisioningFailed", region=None, api_end=None, machine_start=None, node_ready=None),
+                   sku="g-old-record"),  # a spot attempt without node or launch_attempts says nothing
+            record(attempt(5, capacity="on-demand"), sku="h-on-demand"),
         ]
         r = self.rel(*runs)
-        self.assertEqual((r["spotRuns"], r["spotRunsWithoutSpot"]), (5, 3))
+        self.assertEqual((r["spotTypes"], r["spotTypesWithoutSpot"]), (4, 2))  # a, d, e, f tried; a and d never got spot
 
     def test_interruptions_and_completions(self):
         runs = [record(attempt(5, outcome="SpotInterrupted", end_ago=4), attempt(4)),  # 59 min + 59 min
@@ -304,20 +327,22 @@ class Reliability(unittest.TestCase):
         # node hours: ready (90 s after the start) to the end of the attempt
         self.assertAlmostEqual(r["spotNodeHours"], round(3 * (3600 - 90) / 3600, 1), places=1)
 
-    def test_capacity_errors_over_launch_tries(self):
+    def test_launches_that_hit_no_capacity(self):
         ice = {"outcome": "InsufficientCapacity", "capacity_type": "spot"}
         zone = {"outcome": "ZoneUnusable", "capacity_type": "spot"}
         other = {"outcome": "Unsupported", "capacity_type": "spot"}
-        a = attempt(5, launch_attempts_tried=4, launch_attempts=[ice, zone, other, {"outcome": "launched"}])
-        b = attempt(4, capacity="on-demand", launch_attempts_tried=1, launch_attempts=[{"outcome": "launched"}])
-        no_data = attempt(3)  # an old record without launch attempts adds nothing to either side
-        r = self.rel(record(a), record(b), record(no_data))
-        self.assertEqual((r["launchTries"], r["capacityErrors"]), (5, 2))
+        sweep = attempt(6, launch_attempts_tried=35, launch_attempts=[ice] * 30 + [zone] * 4 + [{"outcome": "launched"}])
+        clean = attempt(5, capacity="on-demand", launch_attempts_tried=1, launch_attempts=[{"outcome": "launched"}])
+        refused = attempt(4, launch_attempts_tried=2, launch_attempts=[other, {"outcome": "launched"}])
+        no_data = attempt(3)  # an old record without launch attempts is no launch
+        r = self.rel(record(sweep), record(clean), record(refused), record(no_data))
+        self.assertEqual((r["launches"], r["launchesNoCapacity"]), (3, 1), "a launch counts once however many tries failed")
 
-    def test_capacity_errors_never_exceed_tries(self):
-        ice = {"outcome": "InsufficientCapacity"}
-        r = self.rel(record(attempt(5, launch_attempts_tried=1, launch_attempts=[ice, ice, ice])))
-        self.assertEqual((r["launchTries"], r["capacityErrors"]), (1, 1))
+    def test_nan_and_infinity_are_dropped(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            a = record(attempt(5, capacity_wait_s=bad, launch_attempts_tried=bad))["attempts"][0]
+            self.assertEqual((a["waitS"], a["tries"]), (None, None), bad)
+        self.assertIsNone(c.seconds(float("nan")))
 
     def test_poisoned_attempt_fields(self):
         a = attempt(5, capacity="<b>", outcome="x" * 100, region="<script>", capacity_wait_s="9", launch_attempts_tried=True,
@@ -329,12 +354,22 @@ class Reliability(unittest.TestCase):
     def test_only_allowlisted_keys_and_json_safe(self):
         doc = c.build(FakeAPI([]), FakeRepoWith([record(attempt(5))]), {}, NOW)
         self.assertEqual(set(doc["reliability"][0]), {
-            "vendor", "startSpot", "startOnDemand", "spotWait", "spotRuns", "spotRunsWithoutSpot", "spotAttempts",
-            "spotInterrupted", "spotCompleted", "spotNodeHours", "launchTries", "capacityErrors"})
+            "vendor", "startSpot", "startOnDemand", "spotWait", "spotTypes", "spotTypesWithoutSpot", "spotAttempts",
+            "spotInterrupted", "spotCompleted", "spotNodeHours", "launches", "launchesNoCapacity"})
         self.assertEqual([v["vendor"] for v in doc["reliability"]], c.VENDORS)
         self.assertEqual(set(doc["recent"][0]), {"vendor", "sku", "phase", "endedAt", "minutes", "tasks", "capacity",
                                                  "spotReclaims"})
         c.encode(doc)
+
+    def test_worst_case_document_fits(self):
+        ice = {"outcome": "InsufficientCapacity", "capacity_type": "spot"}
+        runs = [record(attempt(48 * i + 5, launch_attempts_tried=50, launch_attempts=[ice] * 50, capacity_wait_s=99999),
+                       vendor=v, sku=f"type{i}")
+                for v in c.VENDORS for i in range(c.WAVE_LIMIT + 5)]
+        doc = c.build(FakeAPI([run() for _ in range(300)]), FakeRepoWith(runs), {}, NOW)
+        self.assertEqual(len(doc["waves"]), c.WAVE_LIMIT)
+        self.assertEqual(len(doc["reliability"]), len(c.VENDORS))
+        self.assertLess(len(c.encode(doc)), c.MAX_OUTPUT_BYTES)
 
 
 class FakeRepoWith(FakeRepo):
@@ -350,26 +385,29 @@ def run_at(start_h, end_h, **kw):
 
 class Waves(unittest.TestCase):
     def test_no_runs_no_waves(self):
-        self.assertEqual(c.waves([], {}, False, NOW), [])
+        self.assertEqual(c.waves([], {}, [], NOW), [])
 
     def test_split_at_the_24_hour_gap(self):
         # run A ends 100 h ago; B starts 77 h ago (23 h later): same wave; C starts 40 h ago (37 h after B ended): new wave
         a, b, cc = run_at(110, 100), run_at(77, 70), run_at(40, 30)
-        out = c.waves([a, b, cc], {}, False, NOW)
+        out = c.waves([a, b, cc], {}, [], NOW)
         self.assertEqual(len(out), 2)
         self.assertEqual((out[0]["start"], out[0]["end"]), (c.iso_minute(cc["startedAt"]), c.iso_minute(cc["endedAt"])))  # newest first
         self.assertEqual((out[1]["runsDone"], out[0]["runsDone"]), (2, 1))
 
     def test_exactly_24_hours_does_not_split(self):
-        out = c.waves([run_at(110, 100), run_at(76, 70)], {}, False, NOW)
-        self.assertEqual(len(out), 1)
+        self.assertEqual(len(c.waves([run_at(110, 100), run_at(76, 70)], {}, [], NOW)), 1)
 
     def test_a_long_run_keeps_the_wave_open(self):
-        # the long run spans 200..10 h ago, so the 60 h hole between the two short runs is no gap
-        long_run = run_at(200, 10)
-        out = c.waves([run_at(190, 180), run_at(120, 110), long_run], {}, False, NOW)
-        self.assertEqual(len(out), 1)
-        self.assertEqual(out[0]["runsDone"], 3)
+        # the long run spans 160..10 h ago, so the 60 h hole between the two short runs is no gap
+        out = c.waves([run_at(200, 190), run_at(120, 110), run_at(160, 10)], {}, [], NOW)
+        self.assertEqual(len(out), 2)  # 200..190 ended 30 h before the long run starts
+        self.assertEqual(out[0]["runsDone"], 2)
+
+    def test_a_run_longer_than_7_days_is_skipped(self):
+        bad = run_at(24 * 20, 1)
+        out = c.waves([run_at(30, 28), bad, run_at(100, 98)], {}, [], NOW)
+        self.assertEqual([w["runsDone"] for w in out], [1, 1])
 
     def test_counts_per_wave(self):
         spot_done = run_at(30, 28)
@@ -377,7 +415,7 @@ class Waves(unittest.TestCase):
         on_demand = run_at(29, 27, capacity="on-demand")
         no_spot = record(attempt(29, capacity=None, outcome="SpotUnavailable", region=None, end_ago=28.9), phase="Failed")
         cancelled = record(attempt(29, capacity=None, outcome="Cancelled", end_ago=28.8, region=None), phase="Cancelled")
-        out = c.waves([spot_done, spot_failed, on_demand, no_spot, cancelled], {}, False, NOW)[0]
+        out = c.waves([spot_done, spot_failed, on_demand, no_spot, cancelled], {}, [], NOW)[0]
         self.assertEqual((out["runsDone"], out["runsFailed"]), (2, 1), "spot-unavailable and cancelled runs are no failures")
         self.assertEqual((out["spotRuns"], out["capacityKnown"]), (2, 3))  # the two without a node have no capacity
         self.assertEqual(out["spotReclaims"], 1)
@@ -387,27 +425,32 @@ class Waves(unittest.TestCase):
         first = {"aws": {"in-first": NOW - dt.timedelta(hours=59), "in-second": NOW - dt.timedelta(hours=7),
                          "between": NOW - dt.timedelta(hours=30)},
                  "gcp": {"also-second": NOW - dt.timedelta(hours=6.5)}}
-        out = c.waves(runs, first, False, NOW)
+        out = c.waves(runs, first, [], NOW)
         self.assertEqual([w["newTypes"] for w in out], [2, 1])  # newest first
 
     def test_ongoing(self):
-        recent = run_at(5, 3)
-        self.assertTrue(c.waves([recent], {}, False, NOW)[0]["ongoing"], "ended less than 24 h ago")
+        self.assertTrue(c.waves([run_at(5, 3)], {}, [], NOW)[0]["ongoing"], "ended less than 24 h ago")
         old = run_at(100, 90)
-        self.assertFalse(c.waves([old], {}, False, NOW)[0]["ongoing"])
-        self.assertTrue(c.waves([old], {}, True, NOW)[0]["ongoing"], "runs are active now")
-        out = c.waves([old, recent], {}, False, NOW)
+        self.assertFalse(c.waves([old], {}, [], NOW)[0]["ongoing"])
+        out = c.waves([old, run_at(5, 3)], {}, [], NOW)
         self.assertEqual([w["ongoing"] for w in out], [True, False], "only the latest wave can be ongoing")
+
+    def test_active_run_continues_a_wave_only_within_24_hours_of_its_end(self):
+        old = run_at(100, 90)  # ended 90 h ago
+        started_just_after = [NOW - dt.timedelta(hours=80)]  # 10 h after the wave's end
+        started_much_later = [NOW - dt.timedelta(hours=1)]  # 89 h after: a wave of its own, not in the records yet
+        self.assertTrue(c.waves([old], {}, started_just_after, NOW)[0]["ongoing"])
+        self.assertFalse(c.waves([old], {}, started_much_later, NOW)[0]["ongoing"])
 
     def test_list_is_capped_newest_first(self):
         runs = [run_at(48 * i + 2, 48 * i + 1) for i in range(c.WAVE_LIMIT + 5)]
-        out = c.waves(runs, {}, False, NOW)
+        out = c.waves(runs, {}, [], NOW)
         self.assertEqual(len(out), c.WAVE_LIMIT)
         self.assertGreater(out[0]["start"], out[-1]["start"])
 
     def test_run_without_start_counts_at_its_end(self):
         r = record({"end": ago(hours=5), "outcome": "Completed", "capacity_type": "spot"})
-        out = c.waves([r], {}, False, NOW)
+        out = c.waves([r], {}, [], NOW)
         self.assertEqual(out[0]["start"], out[0]["end"])
 
 
@@ -571,6 +614,7 @@ class ResultsRepoTest(unittest.TestCase):
         put("data/aws/m5.large/runs/r2.json", {"vendor": "aws", "sku": "m5.large", "phase": "Done", "database": 1,
                                                "attempts": [{"end": ago(hours=1)}]})
         put("data/aws/m5.large/runs/r3.json", "{not json")
+        put("data/aws/m5.large/runs/r5.json", "[" * 60000 + "]" * 60000)  # under the size cap, deeper than the parser allows
         put("data/aws/m5.large/runs/r4.json", {"vendor": "aws", "sku": "m5.large", "phase": "Done",
                                                "attempts": [{"end": ago(hours=1)}], "pad": "x" * c.MAX_RECORD_BYTES})
         put("data/aws/m5.large/runs/bad name.json",  # a valid record at a path that is not allowlisted

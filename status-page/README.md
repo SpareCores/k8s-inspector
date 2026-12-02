@@ -53,8 +53,8 @@ python3 -I -m unittest discover -s tests -v
 ```
 
 They cover the sanitizers against poisoned input, the output allowlist, the size cap, the reliability statistics
-(percentiles, missing timestamps, on-demand-only clouds, the spot-unavailable and capacity-error rules), the wave
-split, the results-repo reader (against a local repository), and the S3 URL check. `tests/sigv4_vs_botocore.py` compares the SigV4 signer with botocore's; run
+(percentiles, missing timestamps, on-demand-only clouds, the spot-type and capacity-launch rules), the wave
+split and its ongoing rule, the worst-case document size, the results-repo reader (against a local repository), and the S3 URL check. `tests/sigv4_vs_botocore.py` compares the SigV4 signer with botocore's; run
 it in a throwaway virtualenv with `botocore` installed (the command is in the file). botocore is never in the image.
 CI (`.github/workflows/status-page.yml`) runs all of it, and builds the image on pull requests.
 
