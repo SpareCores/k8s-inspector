@@ -238,9 +238,9 @@ class Percentiles(unittest.TestCase):
         self.assertEqual(c.seconds(0), 0)
 
 
-class Reliability(unittest.TestCase):
+class Provisioning(unittest.TestCase):
     def rel(self, *runs, vendor="aws"):
-        return c.reliability([r for r in runs if r], vendor, NOW)
+        return c.provisioning([r for r in runs if r], vendor, NOW)
 
     def test_start_time_and_its_parts(self):
         r = self.rel(record(attempt(5)), record(attempt(4, capacity="on-demand")))
@@ -353,10 +353,10 @@ class Reliability(unittest.TestCase):
 
     def test_only_allowlisted_keys_and_json_safe(self):
         doc = c.build(FakeAPI([]), FakeRepoWith([record(attempt(5))]), {}, NOW)
-        self.assertEqual(set(doc["reliability"][0]), {
+        self.assertEqual(set(doc["provisioning"][0]), {
             "vendor", "startSpot", "startOnDemand", "spotWait", "spotTypes", "spotTypesWithoutSpot", "spotAttempts",
             "spotInterrupted", "spotCompleted", "spotNodeHours", "launches", "launchesNoCapacity"})
-        self.assertEqual([v["vendor"] for v in doc["reliability"]], c.VENDORS)
+        self.assertEqual([v["vendor"] for v in doc["provisioning"]], c.VENDORS)
         self.assertEqual(set(doc["recent"][0]), {"vendor", "sku", "phase", "endedAt", "minutes", "tasks", "capacity",
                                                  "spotReclaims"})
         c.encode(doc)
@@ -365,10 +365,9 @@ class Reliability(unittest.TestCase):
         ice = {"outcome": "InsufficientCapacity", "capacity_type": "spot"}
         runs = [record(attempt(48 * i + 5, launch_attempts_tried=50, launch_attempts=[ice] * 50, capacity_wait_s=99999),
                        vendor=v, sku=f"type{i}")
-                for v in c.VENDORS for i in range(c.WAVE_LIMIT + 5)]
+                for v in c.VENDORS for i in range(40)]
         doc = c.build(FakeAPI([run() for _ in range(300)]), FakeRepoWith(runs), {}, NOW)
-        self.assertEqual(len(doc["waves"]), c.WAVE_LIMIT)
-        self.assertEqual(len(doc["reliability"]), len(c.VENDORS))
+        self.assertEqual(len(doc["provisioning"]), len(c.VENDORS))
         self.assertLess(len(c.encode(doc)), c.MAX_OUTPUT_BYTES)
 
 
@@ -376,82 +375,6 @@ class FakeRepoWith(FakeRepo):
     def __init__(self, records, benchmarked=None):
         self.records = records
         self.benchmarked = benchmarked or {}
-
-
-def run_at(start_h, end_h, **kw):
-    """A finished run from `start_h` to `end_h` hours ago."""
-    return record(attempt(start_h, end_ago=end_h, **kw))
-
-
-class Waves(unittest.TestCase):
-    def test_no_runs_no_waves(self):
-        self.assertEqual(c.waves([], {}, [], NOW), [])
-
-    def test_split_at_the_24_hour_gap(self):
-        # run A ends 100 h ago; B starts 77 h ago (23 h later): same wave; C starts 40 h ago (37 h after B ended): new wave
-        a, b, cc = run_at(110, 100), run_at(77, 70), run_at(40, 30)
-        out = c.waves([a, b, cc], {}, [], NOW)
-        self.assertEqual(len(out), 2)
-        self.assertEqual((out[0]["start"], out[0]["end"]), (c.iso_minute(cc["startedAt"]), c.iso_minute(cc["endedAt"])))  # newest first
-        self.assertEqual((out[1]["runsDone"], out[0]["runsDone"]), (2, 1))
-
-    def test_exactly_24_hours_does_not_split(self):
-        self.assertEqual(len(c.waves([run_at(110, 100), run_at(76, 70)], {}, [], NOW)), 1)
-
-    def test_a_long_run_keeps_the_wave_open(self):
-        # the long run spans 160..10 h ago, so the 60 h hole between the two short runs is no gap
-        out = c.waves([run_at(200, 190), run_at(120, 110), run_at(160, 10)], {}, [], NOW)
-        self.assertEqual(len(out), 2)  # 200..190 ended 30 h before the long run starts
-        self.assertEqual(out[0]["runsDone"], 2)
-
-    def test_a_run_longer_than_7_days_is_skipped(self):
-        bad = run_at(24 * 20, 1)
-        out = c.waves([run_at(30, 28), bad, run_at(100, 98)], {}, [], NOW)
-        self.assertEqual([w["runsDone"] for w in out], [1, 1])
-
-    def test_counts_per_wave(self):
-        spot_done = run_at(30, 28)
-        spot_failed = record(attempt(29, outcome="SpotInterrupted", end_ago=28.5), phase="Failed")
-        on_demand = run_at(29, 27, capacity="on-demand")
-        no_spot = record(attempt(29, capacity=None, outcome="SpotUnavailable", region=None, end_ago=28.9), phase="Failed")
-        cancelled = record(attempt(29, capacity=None, outcome="Cancelled", end_ago=28.8, region=None), phase="Cancelled")
-        out = c.waves([spot_done, spot_failed, on_demand, no_spot, cancelled], {}, [], NOW)[0]
-        self.assertEqual((out["runsDone"], out["runsFailed"]), (2, 1), "spot-unavailable and cancelled runs are no failures")
-        self.assertEqual((out["spotRuns"], out["capacityKnown"]), (2, 3))  # the two without a node have no capacity
-        self.assertEqual(out["spotReclaims"], 1)
-
-    def test_new_types_by_first_result(self):
-        runs = [run_at(60, 58), run_at(8, 6)]
-        first = {"aws": {"in-first": NOW - dt.timedelta(hours=59), "in-second": NOW - dt.timedelta(hours=7),
-                         "between": NOW - dt.timedelta(hours=30)},
-                 "gcp": {"also-second": NOW - dt.timedelta(hours=6.5)}}
-        out = c.waves(runs, first, [], NOW)
-        self.assertEqual([w["newTypes"] for w in out], [2, 1])  # newest first
-
-    def test_ongoing(self):
-        self.assertTrue(c.waves([run_at(5, 3)], {}, [], NOW)[0]["ongoing"], "ended less than 24 h ago")
-        old = run_at(100, 90)
-        self.assertFalse(c.waves([old], {}, [], NOW)[0]["ongoing"])
-        out = c.waves([old, run_at(5, 3)], {}, [], NOW)
-        self.assertEqual([w["ongoing"] for w in out], [True, False], "only the latest wave can be ongoing")
-
-    def test_active_run_continues_a_wave_only_within_24_hours_of_its_end(self):
-        old = run_at(100, 90)  # ended 90 h ago
-        started_just_after = [NOW - dt.timedelta(hours=80)]  # 10 h after the wave's end
-        started_much_later = [NOW - dt.timedelta(hours=1)]  # 89 h after: a wave of its own, not in the records yet
-        self.assertTrue(c.waves([old], {}, started_just_after, NOW)[0]["ongoing"])
-        self.assertFalse(c.waves([old], {}, started_much_later, NOW)[0]["ongoing"])
-
-    def test_list_is_capped_newest_first(self):
-        runs = [run_at(48 * i + 2, 48 * i + 1) for i in range(c.WAVE_LIMIT + 5)]
-        out = c.waves(runs, {}, [], NOW)
-        self.assertEqual(len(out), c.WAVE_LIMIT)
-        self.assertGreater(out[0]["start"], out[-1]["start"])
-
-    def test_run_without_start_counts_at_its_end(self):
-        r = record({"end": ago(hours=5), "outcome": "Completed", "capacity_type": "spot"})
-        out = c.waves([r], {}, [], NOW)
-        self.assertEqual(out[0]["start"], out[0]["end"])
 
 
 class S3URL(unittest.TestCase):

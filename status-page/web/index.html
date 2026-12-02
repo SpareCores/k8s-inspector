@@ -72,10 +72,10 @@
     </section>
 
     <section class="block">
-      <h2>Cloud reliability (last 30 days)</h2>
+      <h2>Server provisioning (last 30 days)</h2>
       <p class="hint">Times are medians with the 90th percentile below; shares and rates show their counts below.
         Fewer than 20 samples shows only the count (n).</p>
-      <div class="table-wrap"><table class="sc-table" id="reliability">
+      <div class="table-wrap"><table class="sc-table" id="provisioning">
         <thead><tr><th>Cloud</th><th class="num">Start time, spot</th><th class="num">Start time, on-demand</th>
           <th class="num">Spot wait</th><th class="num">Types without spot</th><th class="num">Interruptions per 100 h</th>
           <th class="num">Spot completed</th><th class="num">Launches hitting no capacity</th></tr></thead>
@@ -103,18 +103,6 @@
             held back for quota, are not included.</li>
         </ul>
       </details>
-    </section>
-
-    <section class="block">
-      <h2>Waves</h2>
-      <p class="hint">A wave is a stretch of benchmark activity: a new wave starts when no run was active for more than
-        24 hours. New types are server types whose first successful result falls into the wave. On spot is the share of
-        the wave's runs that ended on spot capacity. An ongoing wave lasts until now.</p>
-      <div class="table-wrap"><table class="sc-table" id="waves">
-        <thead><tr><th>Started</th><th>Ended</th><th class="num">Duration</th><th class="num">Runs completed</th>
-          <th class="num">Failed</th><th class="num">New types</th><th class="num">On spot</th><th class="num">Spot reclaims</th></tr></thead>
-        <tbody></tbody>
-      </table></div>
     </section>
 
     <section class="block">

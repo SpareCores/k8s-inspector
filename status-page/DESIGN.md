@@ -18,7 +18,7 @@ interface contract.
     catalog and counts imported scores, so its numbers differ by design.
 - **Last 7 days by cloud**: completed and not completed runs, the share of runs that ended on spot, spot reclaims,
   the median run time of completed runs, and the number of new types.
-- **Cloud reliability (last 30 days)**, per vendor, from the run records (attempts count by their end time, runs by the
+- **Server provisioning (last 30 days)**, per vendor, from the run records (attempts count by their end time, runs by the
   end of their last attempt). Medians and 90th percentiles are nearest-rank values of the sorted samples, never means.
   Every statistic comes with its sample size `n`; the page shows a value only when `n` is at least 20 and otherwise
   only `n=<count>` (dimmed), so a small sample is never shown as a rate. A cloud without samples shows "–".
@@ -49,16 +49,6 @@ interface contract.
     launch sweeps up to 35 zones (AWS) or 9 offerings (OCI). `QuotaExceeded`, `Unsupported`, `Fatal` and the rest do not
     count. Launches the controller gave up without a record, such as on-demand capacity deferrals (`_defer_launch`)
     and spot launches held back for quota (`quota_busy`), are not in any record and so not in this share.
-- **Waves**: clusters of run activity over all records, newest first (at most 20). A run is active from its first
-  `api_start` (else its first try; its end when it has neither) to the end of its last attempt. A new wave starts when
-  the next run starts more than 24 hours after the latest end so far, so a long run keeps its wave open; a run longer than
-  7 days is a bad record and is skipped. Per wave: start,
-  end, completed runs (`phase` Done), failed runs (`phase` Failed, not counting runs that only found no spot capacity,
-  which also end Failed, and not cancelled runs), new types (types whose first successful task result falls between the
-  wave's start and end), the share of runs that ended on spot (among runs whose last attempt has a capacity type) and spot
-  reclaims. The latest wave is ongoing when it ended less than 24 hours ago, or an active run (BenchmarkRun) started or was
-  queued less than 24 hours after its end; the page then measures its duration to now, and shows durations over 48 hours
-  in days.
 - **New this week**: types whose earliest successful task result is less than 7 days old (newest 50 listed). Task
   results are overwritten on a rerun, so a type whose every task was rerun this week also shows as new. Reruns of all
   tasks are rare, so this is accepted.
@@ -142,11 +132,10 @@ site deploy only keys outside `data/`.
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
 | `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
-| `reliability[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotTypes`, `spotTypesWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launches`, `launchesNoCapacity`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
-| `waves[]` | `start`, `end` as times to the minute; `runsDone`, `runsFailed`, `newTypes`, `spotRuns`, `capacityKnown`, `spotReclaims`: computed counts; `ongoing`: boolean |
+| `provisioning[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotTypes`, `spotTypesWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launches`, `launchesNoCapacity`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
 
 The schema number changes only when a field changes meaning or goes away; new fields are additive, and the page treats a
-missing `reliability` or `waves` as empty, so the page and the collector can be deployed in either order.
+missing `provisioning` as empty and ignores keys it does not know (an older document's `waves`), so the page and the collector can be deployed in either order.
 
 Never published:
 - node and NodeClaim names, IPs, zones, run ids, labels, annotations and conditions;

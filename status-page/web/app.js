@@ -239,10 +239,10 @@ function startCell(s) {
   return statCell(s.n, fmtSeconds(s.medianS), [`p90 ${fmtSeconds(s.p90S)}`, parts]);
 }
 
-function renderReliability(d) {
-  const body = document.querySelector("#reliability tbody");
+function renderProvisioning(d) {
+  const body = document.querySelector("#provisioning tbody");
   body.replaceChildren();
-  const rows = d.reliability.filter(v => v && v.startSpot && v.startOnDemand && v.spotWait);
+  const rows = d.provisioning.filter(v => v && v.startSpot && v.startOnDemand && v.spotWait);
   rows.sort((a, b) => (b.startSpot.n + b.startOnDemand.n) - (a.startSpot.n + a.startOnDemand.n));
   for (const v of rows) {
     try {
@@ -255,33 +255,6 @@ function renderReliability(d) {
           v.spotAttempts >= MIN_SAMPLES && v.spotNodeHours >= MIN_NODE_HOURS),
         statCell(v.spotAttempts, pctOf(v.spotCompleted, v.spotAttempts), [`of ${fmtInt(v.spotAttempts)} spot servers`]),
         statCell(v.launches, pctOf(v.launchesNoCapacity, v.launches), [`${fmtInt(v.launchesNoCapacity)} of ${fmtInt(v.launches)} launches`])));
-    } catch (e) { /* a malformed row is skipped */ }
-  }
-}
-
-// Waves longer than two days are shown in days. An ongoing wave lasts until now.
-function waveDuration(minutes) {
-  return minutes >= 48 * 60 ? `${(minutes / 1440).toFixed(1)} days` : duration(minutes);
-}
-
-function renderWaves(d, now) {
-  const body = document.querySelector("#waves tbody");
-  body.replaceChildren();
-  if (!d.waves.length) {
-    const tr = el("tr"); const td = el("td", "empty", "No runs yet.");
-    td.colSpan = 8; body.append(add(tr, td)); return;
-  }
-  for (const w of d.waves) {
-    try {
-      const started = el("td", null, ago(w.start, now));
-      started.title = w.start;
-      const ended = w.ongoing ? add(el("td"), el("span", "badge", "ongoing")) : el("td", null, ago(w.end, now));
-      if (!w.ongoing) ended.title = w.end;
-      const last = w.ongoing ? now : Date.parse(w.end);
-      const minutes = Math.max(0, Math.round((last - Date.parse(w.start)) / 60000));
-      add(body, add(el("tr"), started, ended, el("td", "num", waveDuration(minutes)), el("td", "num", fmtInt(w.runsDone)),
-        el("td", "num", w.runsFailed ? fmtInt(w.runsFailed) : "–"), el("td", "num", w.newTypes ? fmtInt(w.newTypes) : "–"),
-        el("td", "num", pctOf(w.spotRuns, w.capacityKnown)), el("td", "num", w.spotReclaims ? fmtInt(w.spotReclaims) : "–")));
     } catch (e) { /* a malformed row is skipped */ }
   }
 }
@@ -343,11 +316,10 @@ async function load() {
     const now = Date.now();
     names = new Map(d.vendors.map(v => [v.vendor, v.name]));
     logos = new Map(d.vendors.map(v => [v.vendor, v.logo]));
-    // collectors from before these two sections do not send them
-    d.reliability = Array.isArray(d.reliability) ? d.reliability : [];
-    d.waves = Array.isArray(d.waves) ? d.waves : [];
+    // a collector from before this section does not send it; a `waves` key of an older one is ignored
+    d.provisioning = Array.isArray(d.provisioning) ? d.provisioning : [];
     renderTiles(d); renderNow(d, now); renderChart(d); renderCoverage(d); renderWeek(d);
-    section(() => renderReliability(d)); section(() => renderWaves(d, now));
+    section(() => renderProvisioning(d));
     renderNew(d, now); renderRecent(d, now); renderFreshness(d, now);
   } catch (e) {
     const p = document.getElementById("freshness");

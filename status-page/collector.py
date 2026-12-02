@@ -50,19 +50,14 @@ FINAL_PHASES = ("Done", "Failed", "Cancelled")
 CAPACITY = ("spot", "on-demand")
 OUTCOMES = ("Completed", "SpotInterrupted", "NodeLost", "ProvisioningFailed", "LaunchFailed", "SpotUnavailable",
             "SpotRejected", "Cancelled", "HarnessError")
-# A spot-only attempt that found no spot node and ended the run (runner.py: `_spot_unavailable`, `_spot_rejected`).
-NO_SPOT_OUTCOMES = ("SpotUnavailable", "SpotRejected")
 # SCarpenter's launch error classes that mean "the cloud has no capacity" (runner.py: CAPACITY_CLASSES).
 CAPACITY_ERRORS = ("InsufficientCapacity", "ZoneUnusable")
 RECENT_LIMIT = 25
 NEW_LIMIT = 50
 DAYS = 14
-RELIABILITY_DAYS = 30
-WAVE_GAP = dt.timedelta(hours=24)  # no run active for longer than this starts a new wave
-WAVE_LIMIT = 20
+PROVISIONING_DAYS = 30
 MAX_ATTEMPTS = 50  # attempts read from one record
 MAX_SECONDS = 90 * 86400
-MAX_RUN = dt.timedelta(days=7)  # a longer run is a bad record: it must not merge a wave with all history
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
 
 MAX_RECORD_BYTES = 256 * 1024
@@ -411,7 +406,7 @@ def clean_active(run):
 
 
 def clean_attempt(a):
-    """The fields of one attempt of a run record that the reliability numbers need. The times stay datetimes."""
+    """The fields of one attempt of a run record that the provisioning numbers need. The times stay datetimes."""
     candidates = as_dicts(a.get("launch_attempts"))[:MAX_ATTEMPTS]
     return {
         "capacity": one_of(CAPACITY, a.get("capacity_type")),
@@ -460,7 +455,6 @@ def clean_record(rec):
         "vendor": vendor,
         "sku": sku,
         "phase": phase,
-        "startedAt": started,
         "endedAt": ended,
         "minutes": round((ended - started).total_seconds() / 60) if started and ended >= started else None,
         "tasks": sum(1 for t in plan if match(TASK_RE, t)),
@@ -470,7 +464,7 @@ def clean_record(rec):
     }
 
 
-# ---------- cloud reliability ----------
+# ---------- server provisioning ----------
 
 def percentile(values, p):
     """Nearest-rank percentile of a list of numbers (p in 1..100), rounded; None for an empty list."""
@@ -502,11 +496,11 @@ def start_times(attempts):
             "apiS": percentile(api, 50), "bootS": percentile(boot, 50), "joinS": percentile(join, 50)}
 
 
-def reliability(records, vendor, now):
-    """The vendor's last RELIABILITY_DAYS: how fast, how reliably and how scarcely it gave us servers. Attempts count by
+def provisioning(records, vendor, now):
+    """The vendor's last PROVISIONING_DAYS: how fast and how readily it gave us servers. Attempts count by
     their end, runs by the end of their last attempt. Every statistic comes with its sample size; the page decides
     what is large enough to show."""
-    since = now - dt.timedelta(days=RELIABILITY_DAYS)
+    since = now - dt.timedelta(days=PROVISIONING_DAYS)
     runs = [r for r in records if r["vendor"] == vendor and r["endedAt"] >= since]
     pairs = [(r["sku"], a) for r in runs for a in r["attempts"] if a["end"] and a["end"] >= since]
     attempts = [a for _, a in pairs]
@@ -540,51 +534,6 @@ def reliability(records, vendor, now):
     }
 
 
-# ---------- waves ----------
-
-def waves(records, benchmarked, active_since, now):
-    """Clusters of run activity, newest first. A wave starts when no run was active for more than WAVE_GAP: the next
-    run starts that long after the latest end so far. A run is active from its start (its end when it has none) to its
-    end; a run longer than MAX_RUN is a bad record and is skipped. A type is new in the wave its first successful task
-    result falls into. The latest wave is ongoing when it ended less than WAVE_GAP ago or an active run (`active_since`:
-    when each started or was queued) began less than WAVE_GAP after its end."""
-    runs = [r for r in records if not r["startedAt"] or r["endedAt"] - r["startedAt"] <= MAX_RUN]
-    runs.sort(key=lambda r: r["startedAt"] or r["endedAt"])
-    groups = []
-    for r in runs:
-        if groups and (r["startedAt"] or r["endedAt"]) - groups[-1]["end"] <= WAVE_GAP:
-            g = groups[-1]
-            g["end"] = max(g["end"], r["endedAt"])
-        else:
-            g = {"start": r["startedAt"] or r["endedAt"], "end": r["endedAt"], "runs": []}
-            groups.append(g)
-        g["runs"].append(r)
-    first_results = [t for skus in benchmarked.values() for t in skus.values()]
-    out = []
-    for g in groups[::-1][:WAVE_LIMIT]:
-        known = [r for r in g["runs"] if r["capacity"]]
-        out.append({
-            "start": iso_minute(g["start"]),
-            "end": iso_minute(g["end"]),
-            "runsDone": sum(1 for r in g["runs"] if r["phase"] == "Done"),
-            # A run that only found no spot capacity ended Failed, but nothing failed.
-            "runsFailed": sum(1 for r in g["runs"] if r["phase"] == "Failed" and not ended_without_spot(r)),
-            "newTypes": sum(1 for t in first_results if g["start"] <= t <= g["end"]),
-            "spotRuns": sum(1 for r in known if r["capacity"] == "spot"),
-            "capacityKnown": len(known),
-            "spotReclaims": sum(r["spotReclaims"] for r in g["runs"]),
-            "ongoing": False,
-        })
-    if groups:
-        last = groups[-1]["end"]
-        out[0]["ongoing"] = now - last < WAVE_GAP or any(t - last < WAVE_GAP for t in active_since)
-    return out
-
-
-def ended_without_spot(run):
-    return run["attempts"][-1]["outcome"] in NO_SPOT_OUTCOMES
-
-
 # ---------- aggregate ----------
 
 def build(api, repo, info, now):
@@ -602,7 +551,6 @@ def build(api, repo, info, now):
     order = {p: i for i, p in enumerate(ACTIVE_PHASES[::-1])}  # most advanced first
     active.sort(key=lambda a: (order[a["phase"]], a["startedAt"] or a["queuedAt"] or ""))
     offered = offered_types(api)
-    active_since = [t for a in active if (t := parse_time(a["startedAt"] or a["queuedAt"]))]
 
     finished = sorted(repo.records, key=lambda c: c["endedAt"], reverse=True)
     week = [c for c in finished if now - c["endedAt"] <= dt.timedelta(days=7)]
@@ -652,8 +600,7 @@ def build(api, repo, info, now):
         "vendors": vendors,
         "newTypes": [{**n, "firstAt": iso_minute(n["firstAt"])} for n in new_types[:NEW_LIMIT]],
         "daily": [{"day": d, "byVendor": per_day[d]} for d in per_day],
-        "reliability": [reliability(finished, v, now) for v in VENDORS],
-        "waves": waves(finished, repo.benchmarked, active_since, now),
+        "provisioning": [provisioning(finished, v, now) for v in VENDORS],
     }
 
 
