@@ -48,9 +48,20 @@ RECORD_PATH_RE = re.compile(r"^data/([a-z][a-z0-9-]{1,31})/([A-Za-z0-9][A-Za-z0-
 ACTIVE_PHASES = ("Pending", "Provisioning", "Running", "Releasing", "Publishing")
 FINAL_PHASES = ("Done", "Failed", "Cancelled")
 CAPACITY = ("spot", "on-demand")
+OUTCOMES = ("Completed", "SpotInterrupted", "NodeLost", "ProvisioningFailed", "LaunchFailed", "SpotUnavailable",
+            "SpotRejected", "Cancelled", "HarnessError")
+# A spot-only attempt that found no spot node and ended the run (runner.py: `_spot_unavailable`, `_spot_rejected`).
+NO_SPOT_OUTCOMES = ("SpotUnavailable", "SpotRejected")
+# SCarpenter's launch error classes that mean "the cloud has no capacity" (runner.py: CAPACITY_CLASSES).
+CAPACITY_ERRORS = ("InsufficientCapacity", "ZoneUnusable")
 RECENT_LIMIT = 25
 NEW_LIMIT = 50
 DAYS = 14
+RELIABILITY_DAYS = 30
+WAVE_GAP = dt.timedelta(hours=24)  # no run active for longer than this starts a new wave
+WAVE_LIMIT = 20
+MAX_ATTEMPTS = 50  # attempts read from one record
+MAX_SECONDS = 90 * 86400
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
 
 MAX_RECORD_BYTES = 256 * 1024
@@ -98,6 +109,12 @@ def one_of(allowed, value):
 
 def small_int(value, limit=10_000):
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= limit else None
+
+
+def seconds(value):
+    """A duration in seconds (a number from 0 to MAX_SECONDS), rounded; else None."""
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= MAX_SECONDS
+    return round(value) if ok else None
 
 
 def as_dict(value):
@@ -392,6 +409,25 @@ def clean_active(run):
     }
 
 
+def clean_attempt(a):
+    """The fields of one attempt of a run record that the reliability numbers need. The times stay datetimes."""
+    candidates = as_dicts(a.get("launch_attempts"))[:MAX_ATTEMPTS]
+    return {
+        "capacity": one_of(CAPACITY, a.get("capacity_type")),
+        "outcome": one_of(OUTCOMES, a.get("outcome")),
+        "node": match(REGION_RE, a.get("region")) is not None,  # only an attempt that got a node has a region
+        "apiStart": parse_time(a.get("api_start")),
+        "apiEnd": parse_time(a.get("api_end")),
+        "machineStart": parse_time(a.get("machine_start")),
+        "ready": parse_time(a.get("node_ready")),
+        "end": parse_time(a.get("end")),
+        "waitS": seconds(a.get("capacity_wait_s")),
+        "tries": small_int(a.get("launch_attempts_tried"), 1000),
+        "capacityErrors": sum(1 for x in candidates if x.get("outcome") in CAPACITY_ERRORS),
+        "spotCandidate": any(x.get("capacity_type") == "spot" for x in candidates),
+    }
+
+
 def clean_record(rec):
     """A finished server run from a published run record, or None."""
     rec = as_dict(rec)
@@ -409,12 +445,125 @@ def clean_record(rec):
         "vendor": vendor,
         "sku": sku,
         "phase": phase,
+        "startedAt": started,
         "endedAt": ended,
         "minutes": round((ended - started).total_seconds() / 60) if started and ended >= started else None,
         "tasks": sum(1 for t in plan if match(TASK_RE, t)),
         "capacity": one_of(CAPACITY, attempts[-1].get("capacity_type")),
         "spotReclaims": sum(1 for a in attempts if a.get("outcome") == "SpotInterrupted"),
+        "attempts": [clean_attempt(a) for a in attempts[:MAX_ATTEMPTS]],
     }
+
+
+# ---------- cloud reliability ----------
+
+def percentile(values, p):
+    """Nearest-rank percentile of a list of numbers (p in 1..100), rounded; None for an empty list."""
+    if not values:
+        return None
+    ranked = sorted(values)
+    return round(ranked[max(0, -(-len(ranked) * p // 100) - 1)])
+
+
+def tried_spot(run):
+    """The run tried to get a spot node: an attempt on spot, one that ended without spot capacity, or one that
+    offered a spot candidate to the cloud (a fallback to on-demand after a refused launch)."""
+    return any(a["capacity"] == "spot" or a["outcome"] in NO_SPOT_OUTCOMES or a["spotCandidate"] for a in run["attempts"])
+
+
+def got_spot(run):
+    return any(a["capacity"] == "spot" and a["node"] for a in run["attempts"])
+
+
+def start_times(attempts):
+    """Time to start a server, in seconds, of attempts that got a node: api_start to node_ready (total), and its three
+    parts: cloud API (api_start to api_end), boot (api_end to machine_start), cluster join (machine_start to node_ready).
+    An attempt with a missing or out-of-order timestamp is left out."""
+    marks = [[a["apiStart"], a["apiEnd"], a["machineStart"], a["ready"]] for a in attempts]
+    marks = [m for m in marks if all(m) and m == sorted(m)]
+
+    def part(i, j):
+        return [(m[j] - m[i]).total_seconds() for m in marks]
+
+    return {"n": len(marks), "medianS": percentile(part(0, 3), 50), "p90S": percentile(part(0, 3), 90),
+            "apiS": percentile(part(0, 1), 50), "bootS": percentile(part(1, 2), 50), "joinS": percentile(part(2, 3), 50)}
+
+
+def reliability(records, vendor, now):
+    """The vendor's last RELIABILITY_DAYS: how fast, how reliably and how scarcely it gave us servers. Attempts count by
+    their end, runs by the end of their last attempt. Every statistic comes with its sample size; the page decides
+    what is large enough to show."""
+    since = now - dt.timedelta(days=RELIABILITY_DAYS)
+    runs = [r for r in records if r["vendor"] == vendor and r["endedAt"] >= since]
+    attempts = [a for r in runs for a in r["attempts"] if a["end"] and a["end"] >= since]
+    spot = [a for a in attempts if a["capacity"] == "spot" and a["node"]]
+    on_demand = [a for a in attempts if a["capacity"] == "on-demand" and a["node"]]
+    waits = [a["waitS"] for a in spot if a["waitS"] is not None]
+    spot_runs = [r for r in runs if tried_spot(r)]
+    tries = [a for a in attempts if a["tries"]]
+    # Node hours: from the node being ready (else launched) to the end of the attempt.
+    node_hours = 0.0
+    for a in spot:
+        began = a["ready"] or a["apiEnd"]
+        if began and a["end"] >= began:
+            node_hours += (a["end"] - began).total_seconds() / 3600
+    return {
+        "vendor": vendor,
+        "startSpot": start_times(spot),
+        "startOnDemand": start_times(on_demand),
+        "spotWait": {"n": len(waits), "medianS": percentile(waits, 50), "p90S": percentile(waits, 90),
+                     "maxS": round(max(waits)) if waits else None},
+        "spotRuns": len(spot_runs),
+        "spotRunsWithoutSpot": sum(1 for r in spot_runs if not got_spot(r)),
+        "spotAttempts": len(spot),
+        "spotInterrupted": sum(1 for a in spot if a["outcome"] == "SpotInterrupted"),
+        "spotCompleted": sum(1 for a in spot if a["outcome"] == "Completed"),
+        "spotNodeHours": round(node_hours, 1),
+        "launchTries": sum(a["tries"] for a in tries),
+        "capacityErrors": sum(min(a["capacityErrors"], a["tries"]) for a in tries),
+    }
+
+
+# ---------- waves ----------
+
+def waves(records, benchmarked, active_now, now):
+    """Clusters of run activity, newest first. A wave starts when no run was active for more than WAVE_GAP: the next
+    run starts that long after the latest end so far. A run is active from its start (its end when it has none) to its
+    end. A type is new in the wave its first successful task result falls into. The latest wave is ongoing while runs
+    are active or it ended less than WAVE_GAP ago."""
+    runs = sorted(records, key=lambda r: r["startedAt"] or r["endedAt"])
+    groups = []
+    for r in runs:
+        if groups and (r["startedAt"] or r["endedAt"]) - groups[-1]["end"] <= WAVE_GAP:
+            g = groups[-1]
+            g["end"] = max(g["end"], r["endedAt"])
+        else:
+            g = {"start": r["startedAt"] or r["endedAt"], "end": r["endedAt"], "runs": []}
+            groups.append(g)
+        g["runs"].append(r)
+    first_results = [t for skus in benchmarked.values() for t in skus.values()]
+    out = []
+    for g in groups[::-1][:WAVE_LIMIT]:
+        known = [r for r in g["runs"] if r["capacity"]]
+        out.append({
+            "start": iso_minute(g["start"]),
+            "end": iso_minute(g["end"]),
+            "runsDone": sum(1 for r in g["runs"] if r["phase"] == "Done"),
+            # A run that only found no spot capacity ended Failed, but nothing failed.
+            "runsFailed": sum(1 for r in g["runs"] if r["phase"] == "Failed" and not ended_without_spot(r)),
+            "newTypes": sum(1 for t in first_results if g["start"] <= t <= g["end"]),
+            "spotRuns": sum(1 for r in known if r["capacity"] == "spot"),
+            "capacityKnown": len(known),
+            "spotReclaims": sum(r["spotReclaims"] for r in g["runs"]),
+            "ongoing": False,
+        })
+    if out and (active_now or now - groups[-1]["end"] < WAVE_GAP):
+        out[0]["ongoing"] = True
+    return out
+
+
+def ended_without_spot(run):
+    return run["attempts"][-1]["outcome"] in NO_SPOT_OUTCOMES
 
 
 # ---------- aggregate ----------
@@ -477,10 +626,14 @@ def build(api, repo, info, now):
         "generatedAt": iso_minute(now),
         "resultsAt": iso_minute(repo.commit_time),
         "active": active,
-        "recent": [{**c, "endedAt": iso_minute(c["endedAt"])} for c in finished[:RECENT_LIMIT]],
+        "recent": [{"vendor": c["vendor"], "sku": c["sku"], "phase": c["phase"], "endedAt": iso_minute(c["endedAt"]),
+                    "minutes": c["minutes"], "tasks": c["tasks"], "capacity": c["capacity"],
+                    "spotReclaims": c["spotReclaims"]} for c in finished[:RECENT_LIMIT]],
         "vendors": vendors,
         "newTypes": [{**n, "firstAt": iso_minute(n["firstAt"])} for n in new_types[:NEW_LIMIT]],
         "daily": [{"day": d, "byVendor": per_day[d]} for d in per_day],
+        "reliability": [reliability(finished, v, now) for v in VENDORS],
+        "waves": waves(finished, repo.benchmarked, bool(active), now),
     }
 
 

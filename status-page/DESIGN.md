@@ -18,6 +18,41 @@ interface contract.
     catalog and counts imported scores, so its numbers differ by design.
 - **Last 7 days by cloud**: completed and not completed runs, the share of runs that ended on spot, spot reclaims,
   the median run time of completed runs, and the number of new types.
+- **Cloud reliability (last 30 days)**, per vendor, from the run records (attempts count by their end time, runs by the
+  end of their last attempt). Medians and 90th percentiles are nearest-rank values of the sorted samples, never means.
+  Every statistic comes with its sample size `n`; the page shows a value only when `n` is at least 20 and otherwise
+  only `n=<count>` (dimmed), so a small sample is never shown as a rate. A cloud without samples shows "–".
+  - *Start time*, separately for spot and on-demand attempts that got a node (they have a `region`): `api_start` to
+    `node_ready`, median and p90, plus the median of each part: cloud API (`api_start` to `api_end`), boot (`api_end`
+    to `machine_start`), cluster join (`machine_start` to `node_ready`). An attempt with a missing or out-of-order
+    timestamp is left out. `n` is the number of attempts used.
+  - *Spot wait*: `capacity_wait_s` of spot attempts that got a node (median, p90, max). The controller computes it
+    (`cost.capacity_wait`): the seconds from the run's first try (or from the end of the previous attempt that had a
+    node) until the cloud launched the node (`api_end`). It is absent in older records, which are left out.
+  - *Spot unavailable*: of the runs that tried spot, the share that never ran on a spot node. A run tried spot when one of
+    its attempts is on spot, ended `SpotUnavailable` or `SpotRejected` (`runner._spot_unavailable`, `_spot_rejected`:
+    spot-only attempts that found no capacity, or whose spot launch the cloud refused), or offered a spot candidate in
+    its `launch_attempts` (a spot-allowed attempt that fell back to on-demand after a refused launch). It ran on spot
+    when any attempt is on spot and got a node. A run that got a spot node and was then interrupted counts as having run on
+    spot. A run whose record shows no sign of a spot try (on-demand from the start, or cancelled before any launch)
+    is not in the sample. `SpotUnavailable` runs are retried by the planner (one per slot, one a day at most), so a SKU
+    without spot shows up repeatedly.
+  - *Interruptions*: for spot attempts that got a node, `SpotInterrupted` per 100 spot node-hours (node hours run from
+    `node_ready`, else `api_end`, to the attempt's `end`), and the share that ended `Completed` (`NodeLost` and failed
+    attempts are in neither count). `n` is the number of spot attempts.
+  - *Capacity errors*: launch tries refused for capacity over all launch tries, spot and on-demand together. A try is
+    one candidate (region, zone, type) SCarpenter asked the cloud for: `launch_attempts_tried` counts them, and a
+    `launch_attempts` entry whose `outcome` is `InsufficientCapacity` or `ZoneUnusable` (`runner.CAPACITY_CLASSES`) was
+    refused for capacity; `QuotaExceeded`, `Unsupported`, `Fatal` and the rest are not. A record keeps at most 50 failed
+    candidates, so the share can be slightly low for an attempt with more. Attempts without `launch_attempts_tried` are
+    left out.
+- **Waves**: clusters of run activity over all records, newest first (at most 20). A run is active from its first
+  `api_start` (else its first try; its end when it has neither) to the end of its last attempt. A new wave starts when
+  the next run starts more than 24 hours after the latest end so far, so a long run keeps its wave open. Per wave: start,
+  end, completed runs (`phase` Done), failed runs (`phase` Failed, not counting runs that only found no spot capacity,
+  which also end Failed, and not cancelled runs), new types (types whose first successful task result falls between the
+  wave's start and end), the share of runs that ended on spot (among runs whose last attempt has a capacity type) and spot
+  reclaims. The latest wave is ongoing while runs are active (BenchmarkRuns) or it ended less than 24 hours ago.
 - **New this week**: types whose earliest successful task result is less than 7 days old (newest 50 listed). Task
   results are overwritten on a rerun, so a type whose every task was rerun this week also shows as new. Reruns of all
   tasks are rare, so this is accepted.
@@ -86,7 +121,7 @@ site deploy only keys outside `data/`.
        waits for the invalidation) on this distribution; sessions of one hour;
      - the deploy syncs with `--exclude "data/*"`.
 
-## Output allowlist (`status.json`, schema 1, about 11 KB, capped at 512 KB)
+## Output allowlist (`status.json`, schema 1, about 25 KB, capped at 512 KB)
 
 | Field | Validation |
 |---|---|
@@ -101,6 +136,11 @@ site deploy only keys outside `data/`.
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
 | `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
+| `reliability[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`, `maxS`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotRuns`, `spotRunsWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launchTries`, `capacityErrors`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
+| `waves[]` | `start`, `end` as times to the minute; `runsDone`, `runsFailed`, `newTypes`, `spotRuns`, `capacityKnown`, `spotReclaims`: computed counts; `ongoing`: boolean |
+
+The schema number changes only when a field changes meaning or goes away; new fields are additive, and the page treats a
+missing `reliability` or `waves` as empty, so the page and the collector can be deployed in either order.
 
 Never published:
 - node and NodeClaim names, IPs, zones, run ids, labels, annotations and conditions;

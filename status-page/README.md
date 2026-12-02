@@ -1,8 +1,9 @@
 # Benchmark status page
 
 A public, read-only page (https://benchmark-status.sparecores.net) that shows what the benchmark cluster is running
-now and what it has benchmarked so far: running and queued runs, finished runs per day, coverage by cloud, new server
-types and the latest runs. [DESIGN.md](DESIGN.md) has the page contents, the output allowlist, the hardening and the
+now and what it has benchmarked so far: running and queued runs, finished runs per day, coverage by cloud, each
+cloud's reliability over the last 30 days (start times, spot wait, spot availability, interruptions, capacity errors),
+waves of activity, new server types and the latest runs. [DESIGN.md](DESIGN.md) has the page contents, the output allowlist, the hardening and the
 threat model.
 
 ## Data flow
@@ -51,8 +52,9 @@ From this directory, with the standard library only (the results-repo test needs
 python3 -I -m unittest discover -s tests -v
 ```
 
-They cover the sanitizers against poisoned input, the output allowlist, the size cap, the results-repo reader (against
-a local repository), and the S3 URL check. `tests/sigv4_vs_botocore.py` compares the SigV4 signer with botocore's; run
+They cover the sanitizers against poisoned input, the output allowlist, the size cap, the reliability statistics
+(percentiles, missing timestamps, on-demand-only clouds, the spot-unavailable and capacity-error rules), the wave
+split, the results-repo reader (against a local repository), and the S3 URL check. `tests/sigv4_vs_botocore.py` compares the SigV4 signer with botocore's; run
 it in a throwaway virtualenv with `botocore` installed (the command is in the file). botocore is never in the image.
 CI (`.github/workflows/status-page.yml`) runs all of it, and builds the image on pull requests.
 
