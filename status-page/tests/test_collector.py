@@ -183,7 +183,7 @@ class Output(unittest.TestCase):
     def test_only_allowlisted_keys(self):
         a = c.build(FakeAPI([run()]), FakeRepo(), {}, NOW)["active"][0]
         self.assertEqual(set(a), {"vendor", "sku", "phase", "capacity", "region", "attempt", "done", "total", "tasks",
-                                  "queuedAt", "startedAt"})
+                                  "queuedAt", "startedAt", "waitingForCapacity", "offeringsRefused", "lastRefusedAt"})
 
     def test_results_not_loaded_raises(self):
         repo = FakeRepo()
@@ -236,6 +236,73 @@ class Percentiles(unittest.TestCase):
             self.assertIsNone(c.seconds(bad), bad)
         self.assertEqual(c.seconds(12.6), 13)
         self.assertEqual(c.seconds(0), 0)
+
+
+class WaitingForCapacity(unittest.TestCase):
+    ICE_MESSAGE = ("insufficient capacity, tried 20 offerings in 8 regions / 20 zones; classes: InsufficientCapacity:20; "
+                   "last error: InsufficientCapacity (InsufficientInstanceCapacity): operation error EC2: RunInstances")
+
+    def provisioning(self, failures=(), events=(), uninitialized=(), phase="Provisioning"):
+        r = run()
+        r["status"].update({"phase": phase, "launchFailures": list(failures), "uninitializedClaims": list(uninitialized),
+                            "attempts": [{"start": ago(minutes=60), "launchEvents": list(events)}]})
+        return c.clean_active(r)
+
+    @staticmethod
+    def failure(message, **kw):
+        return {"nodeClaim": "bench-SECRET", "message": message, "time": ago(minutes=kw.get("minutes", 57))}
+
+    @staticmethod
+    def event(minutes, refused=20, launched=False):
+        e = {"name": "ev", "time": ago(minutes=minutes), "tried": refused,
+             "failed": [{"outcome": "InsufficientCapacity", "region": "us-east-1", "message": "SECRET"}] * refused}
+        return {**e, "launched": {"outcome": "launched"}} if launched else e
+
+    def test_capacity_refusal_is_waiting(self):
+        a = self.provisioning([self.failure(self.ICE_MESSAGE)], [self.event(57)])
+        self.assertEqual((a["waitingForCapacity"], a["offeringsRefused"], a["lastRefusedAt"]),
+                         (True, 20, c.iso_minute(c.parse_time(ago(minutes=57)))))
+        body = json.dumps(a)
+        self.assertNotIn("SECRET", body)
+        self.assertNotIn("InsufficientInstanceCapacity", body)
+
+    def test_a_newer_launch_means_starting(self):
+        failure = self.failure(self.ICE_MESSAGE, minutes=57)
+        claim = [{"nodeClaim": "bench-x", "capacityType": "spot", "launched": ago(minutes=50)}]
+        self.assertFalse(self.provisioning([failure], [self.event(57)], uninitialized=claim)["waitingForCapacity"])
+        self.assertFalse(self.provisioning([failure], [self.event(57), self.event(50, 0, launched=True)])["waitingForCapacity"])
+        older = [{"nodeClaim": "bench-x", "launched": ago(minutes=70)}]  # launched before the refusal
+        self.assertTrue(self.provisioning([failure], [self.event(57)], uninitialized=older)["waitingForCapacity"])
+
+    def test_latest_failure_decides(self):
+        old_ice = self.failure(self.ICE_MESSAGE, minutes=57)
+        quota = self.failure("quota exceeded: QuotaExceeded (VcpuLimit): too many", minutes=10)
+        self.assertFalse(self.provisioning([old_ice, quota], [self.event(57)])["waitingForCapacity"])
+        self.assertTrue(self.provisioning([quota, self.failure(self.ICE_MESSAGE, minutes=5)])["waitingForCapacity"])
+
+    def test_other_failures_are_starting(self):
+        for message in ("Retryable (RequestLimitExceeded): slow down", "Unsupported (X): no", "boom", "", None, 5,
+                        "insufficient capacity, tried 3 offerings; QuotaExceeded (Limit): last"):
+            a = self.provisioning([self.failure(message)], [self.event(57)])
+            self.assertFalse(a["waitingForCapacity"], message)
+            self.assertEqual((a["offeringsRefused"], a["lastRefusedAt"]), (None, None))
+        self.assertTrue(self.provisioning([self.failure("ZoneUnusable (Z): zone off")])["waitingForCapacity"])
+
+    def test_no_failures_is_starting(self):
+        self.assertFalse(self.provisioning()["waitingForCapacity"])
+        self.assertFalse(c.clean_active(run())["waitingForCapacity"])
+
+    def test_only_provisioning_runs_wait(self):
+        a = self.provisioning([self.failure(self.ICE_MESSAGE)], phase="Running")
+        self.assertEqual((a["waitingForCapacity"], a["lastRefusedAt"]), (False, None))
+
+    def test_count_without_events_and_with_poisoned_data(self):
+        a = self.provisioning([self.failure(self.ICE_MESSAGE)])
+        self.assertEqual((a["waitingForCapacity"], a["offeringsRefused"]), (True, None))
+        r = run()
+        r["status"].update({"phase": "Provisioning", "launchFailures": ["x", {"time": "garbage", "message": self.ICE_MESSAGE}, 5],
+                            "uninitializedClaims": "junk", "attempts": [{"launchEvents": [5, {"failed": "junk"}]}]})
+        self.assertFalse(c.clean_active(r)["waitingForCapacity"])
 
 
 class Provisioning(unittest.TestCase):

@@ -6,7 +6,8 @@ interface contract.
 
 ## What the page shows
 
-- **Now**: the server BenchmarkRuns that are running or queued. Each shows cloud, server type, phase, done/total
+- **Now**: the server BenchmarkRuns that are running or queued. A run in phase Provisioning is "Starting server", or
+  "Waiting for capacity" (see below). Each shows cloud, server type, phase, done/total
   tasks with the state of each task, spot or on-demand, region, attempt and age. When nothing is running, the page
   says the cluster is idle and when the last run finished.
 - **Finished runs, last 14 days**: finished runs per day.
@@ -56,6 +57,15 @@ interface contract.
 - Server types link to `https://sparecores.com/server/<vendor>/<sku>` (the SKU is Keeper's `api_reference`) and
   clouds to `https://sparecores.com/vendors/<vendor>`. The page builds these from a fixed origin and the same patterns
   as the collector; anything else renders as plain text.
+
+*Waiting for capacity*: a Provisioning run whose latest launch failure (`status.launchFailures`, the newest by time) is a
+capacity refusal and has no launch since. The refusal test is the controller's (`launch.reason_of_class` giving ICE): the
+message's first SCarpenter class is `InsufficientCapacity` or `ZoneUnusable`, or the message starts `insufficient
+capacity,` and its class is not `QuotaExceeded`. Nothing launched since means no `Launched` claim in
+`status.uninitializedClaims` and no `launched` outcome in the current attempt's `launchEvents` that is newer than the
+refusal. Quota, rejections and other failures stay "Starting server". The page also shows how many offerings of the
+attempt were refused for capacity (`launchEvents[].failed` with `InsufficientCapacity` or `ZoneUnusable`) and when the last
+refusal was. Only the decision, that count and that time are published, never the messages.
 
 DBaaS runs are left out everywhere.
 
@@ -126,6 +136,7 @@ site deploy only keys outside `data/`.
 | `phase` | enum Pending, Provisioning, Running, Releasing, Publishing, Done, Failed, Cancelled |
 | `capacity` | enum spot, on-demand |
 | `region` | `^[a-z0-9][a-z0-9-]{1,39}$` (zone never) |
+| `waitingForCapacity` | boolean computed from the checks above; `offeringsRefused`: small int or null; `lastRefusedAt`: time to the minute or null |
 | `attempt`, `done`, `total`, `tasks` count, `spotReclaims`, `minutes` | small non-negative ints |
 | `tasks[].name`, `tasks[].state` | name `^[a-z0-9_]{1,40}$`; state mapped to done, running, failed or pending |
 | `queuedAt`, `startedAt`, `endedAt`, `firstAt`, `generatedAt`, `resultsAt` | parsed times between 2020 and now+1d, re-emitted to the minute |

@@ -52,6 +52,11 @@ OUTCOMES = ("Completed", "SpotInterrupted", "NodeLost", "ProvisioningFailed", "L
             "SpotRejected", "Cancelled", "HarnessError")
 # SCarpenter's launch error classes that mean "the cloud has no capacity" (runner.py: CAPACITY_CLASSES).
 CAPACITY_ERRORS = ("InsufficientCapacity", "ZoneUnusable")
+# The classes SCarpenter names in a NodeClaim's launch failure message (launch.py: CLASS_REASONS), and the prefix of its
+# "every candidate failed" message (launch.ICE_PREFIX).
+LAUNCH_CLASS_RE = re.compile(r"\b(InsufficientCapacity|ZoneUnusable|QuotaExceeded|DailyLimit|Retryable|Unsupported|"
+                             r"InvalidOffering|Fatal) \([^)]*\): ")
+ICE_PREFIX = "insufficient capacity,"
 RECENT_LIMIT = 25
 NEW_LIMIT = 50
 DAYS = 14
@@ -376,6 +381,39 @@ def task_state(task):
     return "running" if state == "Running" else "pending"
 
 
+def is_capacity_refusal(message):
+    """A launch failure message that means the cloud had no capacity: the same decision as `launch.reason_of_class`
+    giving ICE. The message's first class is InsufficientCapacity or ZoneUnusable; the "insufficient capacity," summary
+    counts unless that class is QuotaExceeded. Only the decision leaves this function, never the message."""
+    if not isinstance(message, str):
+        return False
+    found = LAUNCH_CLASS_RE.search(message)
+    cls = found.group(1) if found else None
+    if message.startswith(ICE_PREFIX):
+        return cls != "QuotaExceeded"
+    return cls in CAPACITY_ERRORS
+
+
+def waiting_for_capacity(status):
+    """(waiting, offerings refused, time of the last refusal) of a run in Provisioning. Waiting: the latest launch failure
+    of the current attempt (`status.launchFailures`, newest by time) is a capacity refusal and no node has launched
+    since: no `Launched` NodeClaim in `uninitializedClaims` and no `launched` outcome in the attempt's `launchEvents`
+    is newer. A refusal for another reason (quota, rejection) or an older one, or none, is not waiting. The count is the
+    capacity-refused offerings in the attempt's launch events, None when they are missing."""
+    failures = [(t, f) for f in as_dicts(status.get("launchFailures")) if (t := parse_time(f.get("time")))]
+    if not failures:
+        return False, None, None
+    last, failure = max(failures, key=lambda x: x[0])
+    attempts = as_dicts(status.get("attempts"))
+    events = as_dicts(attempts[-1].get("launchEvents")) if attempts else []
+    launched = [parse_time(c.get("launched")) for c in as_dicts(status.get("uninitializedClaims"))]
+    launched += [parse_time(e.get("time")) for e in events if isinstance(e.get("launched"), dict)]
+    if not is_capacity_refusal(failure.get("message")) or any(t and t > last for t in launched):
+        return False, None, None
+    refused = sum(1 for e in events for x in as_dicts(e.get("failed")) if x.get("outcome") in CAPACITY_ERRORS)
+    return True, small_int(refused, 10_000) if events else None, iso_minute(last)
+
+
 def clean_active(run):
     """A running or queued server run from a BenchmarkRun, or None."""
     spec, status = as_dict(run.get("spec")), as_dict(run.get("status"))
@@ -390,10 +428,14 @@ def clean_active(run):
     if m := PROGRESS_RE.match(progress) if isinstance(progress, str) else None:
         done, total = int(m.group(1)), int(m.group(2))
     attempts = as_dicts(status.get("attempts"))
+    waiting, refused, refused_at = waiting_for_capacity(status) if phase == "Provisioning" else (False, None, None)
     return {
         "vendor": vendor,
         "sku": sku,
         "phase": phase,
+        "waitingForCapacity": waiting,
+        "offeringsRefused": refused,
+        "lastRefusedAt": refused_at,
         "capacity": one_of(CAPACITY, status.get("capacityType")),
         "region": match(REGION_RE, status.get("region")),
         "attempt": small_int(status.get("attempt"), 100),

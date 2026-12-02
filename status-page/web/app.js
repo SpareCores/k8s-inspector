@@ -128,7 +128,9 @@ function renderNow(d, now) {
   for (const a of d.active) {
     const card = el("article", a.phase === "Pending" ? "sc-card run queued" : "sc-card run");
     const title = add(el("div", "run-title"), serverLink("run-sku", a.vendor, a.sku), vendorName("run-vendor", a.vendor));
-    const phase = el("span", a.phase === "Pending" ? "badge plain" : a.phase === "Running" ? "badge" : "badge info", (Object.hasOwn(PHASE_LABEL, a.phase) ? PHASE_LABEL[a.phase] : a.phase));
+    const waiting = a.phase === "Provisioning" && a.waitingForCapacity === true;
+    const label = waiting ? "Waiting for capacity" : Object.hasOwn(PHASE_LABEL, a.phase) ? PHASE_LABEL[a.phase] : a.phase;
+    const phase = el("span", a.phase === "Pending" ? "badge plain" : waiting ? "badge warn" : a.phase === "Running" ? "badge" : "badge info", label);
     add(card, add(el("div", "run-head"), vendorLogo(a.vendor), title, phase));
 
     if (a.total) {
@@ -149,6 +151,10 @@ function renderNow(d, now) {
     else if (a.queuedAt) add(facts, el("span", null, `queued ${ago(a.queuedAt, now)}`));
     if (a.region) add(facts, el("span", null, a.region));
     if (a.attempt > 1) add(facts, el("span", null, `attempt ${a.attempt}`));
+    if (waiting) {
+      const offerings = Number.isInteger(a.offeringsRefused) ? `${fmtInt(a.offeringsRefused)} offerings had no capacity · ` : "";
+      add(facts, el("span", null, `${offerings}last refused ${ago(a.lastRefusedAt, now)}`));
+    }
     add(facts, capacityBadge(a.capacity));
     add(card, facts);
 
