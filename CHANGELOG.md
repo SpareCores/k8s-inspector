@@ -2,6 +2,10 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-02
+
+An interrupted task whose wrapper exits 0 on SIGTERM (resource-tracker) is now recorded as cancelled instead of a success with partial output.
+
 ## 2026-12-01
 
 From 2026-12-01 15:01:56 UTC the vLLM images came from sc-images#50 (tuning_version 10). Rolled back on 2026-12-01 (k8s-inspector#76) to the sc-images#49 builds (tuning_version 9).

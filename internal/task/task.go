@@ -43,7 +43,10 @@ const (
 	versionTimeout  = 60 * time.Second
 	heartbeatPeriod = 10 * time.Second
 	maxTermMessage  = 4096
-	maxTermText     = 256 // cap of version and error text in the termination message once it is too big
+	// A shutdown signals every process of the container at once: the task can end a moment before sc-run's own
+	// signal handling cancels stopCtx. After the task ends on its own, execute waits this long for stopCtx.
+	stopSignalWindow = 200 * time.Millisecond
+	maxTermText      = 256 // cap of version and error text in the termination message once it is too big
 )
 
 // cgroup v2 and procfs locations; variables so tests can point them at a temp dir.
@@ -278,11 +281,9 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 	var waitErr error
 	select {
 	case waitErr = <-done:
-		// A shutdown SIGTERM reaches the task together with sc-run, so the task can end before this process has
-		// seen the signal (or before stopCtx is cancelled): either way it was cancelled, not a failure.
-		if waitErr != nil && (stopCtx.Err() != nil || diedOfSIGTERM(waitErr)) {
-			res.Cancelled = true
-		}
+		// A shutdown SIGTERM reaches the task together with sc-run, so the task can end (exit 0 when it is
+		// resource-tracker, which flushes and exits cleanly) before stopCtx is cancelled: it was cancelled, not done.
+		res.Cancelled = diedOfSIGTERM(waitErr) || stoppedSoon(stopCtx)
 	case <-timeout.C:
 		res.TimedOut = true
 		waitErr = terminate(pgid, done, cfg.KillAfter)
@@ -299,14 +300,28 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 	return res
 }
 
-// diedOfSIGTERM reports whether the process was killed by SIGTERM.
+// diedOfSIGTERM reports whether the process was killed by SIGTERM or exited with 143 (128+SIGTERM), as a wrapper
+// that reports a SIGTERM does.
 func diedOfSIGTERM(waitErr error) bool {
 	var ee *exec.ExitError
 	if !errors.As(waitErr, &ee) {
 		return false
 	}
 	ws, ok := ee.Sys().(syscall.WaitStatus)
-	return ok && ws.Signaled() && ws.Signal() == syscall.SIGTERM
+	if ok && ws.Signaled() {
+		return ws.Signal() == syscall.SIGTERM
+	}
+	return ee.ExitCode() == 128+int(syscall.SIGTERM)
+}
+
+// stoppedSoon reports whether stopCtx is cancelled now or within stopSignalWindow.
+func stoppedSoon(stopCtx context.Context) bool {
+	select {
+	case <-stopCtx.Done():
+		return true
+	case <-time.After(stopSignalWindow):
+		return false
+	}
 }
 
 // terminate sends SIGTERM to the task's process group, then SIGKILL after killAfter.
