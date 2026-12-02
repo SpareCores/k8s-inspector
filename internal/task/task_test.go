@@ -181,16 +181,7 @@ func TestTaskExitingZeroAroundStopSignalIsCancelled(t *testing.T) {
 	cfg, _ := setup(t, "sh", "-c", "echo partial; exit 0")
 	runSignalled(cfg, 50*time.Millisecond)
 	tm := termMsg(t, cfg)
-	if !tm.Cancelled || tm.ExitCode != 0 || tm.ErrorMsg != "cancelled" {
-		t.Fatalf("termination message = %+v", tm)
-	}
-}
-
-func TestTaskExiting143IsCancelled(t *testing.T) {
-	cfg, _ := setup(t, "sh", "-c", "exit 143")
-	run(cfg, make(chan os.Signal))
-	tm := termMsg(t, cfg)
-	if !tm.Cancelled || tm.ExitCode != 143 || tm.ErrorMsg != "cancelled" {
+	if !tm.Cancelled || tm.ErrorMsg != "cancelled" { // exit code 0, or 143 if the signal beat a slow start
 		t.Fatalf("termination message = %+v", tm)
 	}
 }

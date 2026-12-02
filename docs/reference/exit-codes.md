@@ -30,8 +30,8 @@ mean `sc-run` died.
 
 `DeadlineExceeded` on an idle node: the Pod is `Failed` with `status.reason: DeadlineExceeded` and message
 `Pod was active on the node longer than the specified deadline`. The `sc-run` container is `terminated` with
-`exitCode: 0`, reason `Completed`, ending 15 s after the SIGTERM (`--grace`); its message has `exit_code: 143`,
-`error_msg: cancelled`, `cancelled: true`. A container without the wrapper ends 137 with reason `Error`. If the
+`exitCode: 0`, reason `Completed`, ending 15 s after the SIGTERM (`--grace`); its message has `exit_code: 143` (0 when
+resource-tracker wraps the task: it exits 0 on SIGTERM), `error_msg: cancelled`, `cancelled: true`. A container without the wrapper ends 137 with reason `Error`. If the
 container runtime is wedged the Pod can stay `Running` past its deadline; the controller's watchdog force-deletes it
 and records `-4 DEADLINE_EXCEEDED`, unless the uploads verify and `result.json` has an exit code
 ([run model](../explanation/run-model.md#wedged-step-pods)).

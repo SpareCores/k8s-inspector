@@ -300,18 +300,14 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 	return res
 }
 
-// diedOfSIGTERM reports whether the process was killed by SIGTERM or exited with 143 (128+SIGTERM), as a wrapper
-// that reports a SIGTERM does.
+// diedOfSIGTERM reports whether the process was killed by SIGTERM.
 func diedOfSIGTERM(waitErr error) bool {
 	var ee *exec.ExitError
 	if !errors.As(waitErr, &ee) {
 		return false
 	}
 	ws, ok := ee.Sys().(syscall.WaitStatus)
-	if ok && ws.Signaled() {
-		return ws.Signal() == syscall.SIGTERM
-	}
-	return ee.ExitCode() == 128+int(syscall.SIGTERM)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGTERM
 }
 
 // stoppedSoon reports whether stopCtx is cancelled now or within stopSignalWindow.
