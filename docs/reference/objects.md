@@ -143,7 +143,7 @@ spec:
 - How the API reports the end of a step Pod: normal end and OOM are `Succeeded` with the compact result in
   `containerStatuses[].state.terminated.message` (an OOM shows `exitCode: 0`, reason `OOMKilled`); a deadline is
   `Failed` with `status.reason: DeadlineExceeded` and the `sc-run` container `Completed`, exit code 0 and
-  `exit_code: 143` in the message; a Pod refused at admission (`DiskPressure`: reason `Evicted`; `OutOfcpu`, `OutOfmemory`) is `Failed`
+  `exit_code: 143` (0 when resource-tracker wraps the task) in the message; a Pod refused at admission (`DiskPressure`: reason `Evicted`; `OutOfcpu`, `OutOfmemory`) is `Failed`
   with a `Pod was rejected: ...` message and no containers, recorded `-4` with the message ([exit codes](exit-codes.md#exit-codes)).
 - Step deadline = image pull (`deadlines.imagePullMinutes`, 15 m) + version 1 m + the longest container timeout +
   upload 10 m + slack 5 m. The anchor deadline is the sum of the step deadlines (the probe step, every serial task,

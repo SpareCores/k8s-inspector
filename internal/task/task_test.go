@@ -176,6 +176,25 @@ func TestTaskKilledBySIGTERMIsCancelledBeforeScRunSawTheSignal(t *testing.T) {
 	}
 }
 
+func TestTaskExitingZeroAroundStopSignalIsCancelled(t *testing.T) {
+	// resource-tracker exits 0 on SIGTERM; the signal reaches sc-run's channel a moment after the task ended.
+	cfg, _ := setup(t, "sh", "-c", "echo partial; exit 0")
+	runSignalled(cfg, 50*time.Millisecond)
+	tm := termMsg(t, cfg)
+	if !tm.Cancelled || tm.ErrorMsg != "cancelled" { // exit code 0, or 143 if the signal beat a slow start
+		t.Fatalf("termination message = %+v", tm)
+	}
+}
+
+func TestTaskExitingZeroWithoutSignalIsSuccess(t *testing.T) {
+	cfg, _ := setup(t, "sh", "-c", "exit 0")
+	run(cfg, make(chan os.Signal))
+	tm := termMsg(t, cfg)
+	if tm.Cancelled || tm.ExitCode != 0 || tm.ErrorMsg != "" {
+		t.Fatalf("termination message = %+v", tm)
+	}
+}
+
 func TestSIGTERMReachesGrandchildren(t *testing.T) {
 	cfg, _ := setup(t, "sh", "-c", "sleep 30 & wait")
 	start := time.Now()
