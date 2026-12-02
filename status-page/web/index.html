@@ -72,6 +72,45 @@
     </section>
 
     <section class="block">
+      <h2>Cloud reliability (last 30 days)</h2>
+      <p class="hint">How quickly and how reliably each cloud gives us servers. Values are medians, with the 90th percentile
+        below; a value over fewer than 20 samples shows only the sample count (n).</p>
+      <div class="table-wrap"><table class="sc-table" id="reliability">
+        <thead><tr><th>Cloud</th><th class="num">Start time, spot</th><th class="num">Start time, on-demand</th>
+          <th class="num">Spot wait</th><th class="num">Spot unavailable</th><th class="num">Interruptions per 100 h</th>
+          <th class="num">Spot completed</th><th class="num">Capacity errors</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <details class="defs">
+        <summary>How these are measured</summary>
+        <ul>
+          <li><b>Start time</b>: from asking the cloud for a server to the node being ready in the cluster. Hover a value for
+            its parts: cloud API call, boot, and joining the cluster.</li>
+          <li><b>Spot wait</b>: how long a run waited until the cloud gave it a spot server, counted from its first try
+            (or from the end of its previous server). Max is the longest wait.</li>
+          <li><b>Spot unavailable</b>: the share of runs that tried to get a spot server and never got one: the cloud had no
+            spot capacity or refused the request, so the run ended or fell back to on-demand.</li>
+          <li><b>Interruptions per 100 h</b>: spot servers the cloud took back, per 100 hours of spot server time.</li>
+          <li><b>Spot completed</b>: the share of spot servers that stayed until their run finished.</li>
+          <li><b>Capacity errors</b>: the share of launch tries (a try is one region, zone and type the cloud was asked for)
+            the cloud refused for lack of capacity. Spot and on-demand together.</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="block">
+      <h2>Waves</h2>
+      <p class="hint">A wave is a stretch of benchmark activity: a new wave starts when no run was active for more than
+        24 hours. New types are server types whose first successful result falls into the wave. On spot is the share of
+        the wave's runs that ended on spot capacity.</p>
+      <div class="table-wrap"><table class="sc-table" id="waves">
+        <thead><tr><th>Started</th><th>Ended</th><th class="num">Duration</th><th class="num">Runs completed</th>
+          <th class="num">Failed</th><th class="num">New types</th><th class="num">On spot</th><th class="num">Spot reclaims</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <section class="block">
       <h2>New this week</h2>
       <p class="hint" id="new-count"></p>
       <div class="table-wrap"><table class="sc-table" id="new">

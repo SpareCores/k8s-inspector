@@ -129,6 +129,12 @@ h2 { font-size: 24px; font-weight: 300; color: var(--text-soft); margin: 0 0 14p
 .sc-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .sc-table .sku { font-family: var(--font-mono); font-size: 13px; }
 .sc-table .empty { color: var(--muted); text-align: center; height: 64px; }
+.sc-table .dim { color: var(--muted); }
+.sc-table .sub { display: block; font-size: 12px; color: var(--muted); }
+.defs { margin-top: 12px; font-size: 14px; color: var(--text-soft); max-width: 60rem; }
+.defs summary { cursor: pointer; color: var(--muted); }
+.defs ul { margin: 8px 0 0; padding-left: 20px; font-weight: 300; }
+.defs li { margin-bottom: 4px; }
 .bar-col { min-width: 160px; }
 .cov { display: flex; align-items: center; gap: 10px; }
 .cov-track { flex: 1; height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; min-width: 80px; }
