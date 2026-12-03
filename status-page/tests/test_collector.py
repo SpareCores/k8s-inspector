@@ -633,6 +633,28 @@ class TimelineWorstCase(unittest.TestCase):
         self.assertLess(len(body), c.MAX_OUTPUT_BYTES)
 
 
+class TimelineRoom(unittest.TestCase):
+    def test_many_active_runs_leave_the_timeline_less_room_and_never_fail_encode(self):
+        recs = [record(attempt(1 + i / 100)) for i in range(2000)]
+        live = [live_run(tasks=[{"name": f"task_{k}", "attempt": 1, "start": ago(minutes=5)} for k in range(40)])
+                for _ in range(550)]
+        doc = c.build(FakeAPI(live), FakeRepoWith(recs), {}, NOW)
+        body = c.encode(doc)  # does not raise
+        self.assertLess(len(body), c.MAX_OUTPUT_BYTES)
+        servers = doc["timeline"]["servers"]
+        self.assertLess(len(servers), 2000 + 550)
+
+    def test_live_rows_go_last_when_nothing_else_is_left(self):
+        rows = [["aws", "eu-central-1", None, "m5.large", "spot", 1_900_000_000 + i, None, None if i % 2 else 1_900_000_900 + i,
+                 "running" if i % 2 else "Completed"] for i in range(10)]
+        self.assertEqual(c.fit_budget(rows, 10_000), rows)
+        kept = c.fit_budget(rows, 300)
+        self.assertLess(len(kept), 10)
+        self.assertEqual(c.fit_budget(rows, 0), [])
+        only_live = [r for r in rows if r[7] is None]
+        self.assertEqual(c.fit_budget(only_live, 180), only_live[:2], "the newest live rows go first")
+
+
 class FakeRepoWith(FakeRepo):
     def __init__(self, records, benchmarked=None):
         self.records = records

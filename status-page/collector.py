@@ -69,7 +69,8 @@ DAYS = 14
 PROVISIONING_DAYS = 30
 TIMELINE_DAYS = 7
 TIMELINE_MAX = 5000  # finished servers; the newest are kept
-TIMELINE_MAX_BYTES = 700_000  # of JSON; the rest of the document stays well under MAX_OUTPUT_BYTES
+TIMELINE_MARGIN_BYTES = 1000  # for the field name and the framing around the rows
+TIMELINE_MAX_BYTES = 700_000  # of JSON; build() gives it less when the rest of the document leaves less room
 MAX_ATTEMPTS = 50  # attempts read from one record
 MAX_SECONDS = 90 * 86400
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
@@ -639,24 +640,25 @@ def live_server(run, now):
                       start or parse_time(as_dict(run.get("metadata")).get("creationTimestamp")), None, None, state, now)
 
 
-def fit_budget(rows):
-    """`rows` (oldest first) trimmed to TIMELINE_MAX_BYTES of JSON: the oldest finished servers go first, live ones stay.
-    The timeline never makes the whole document too large."""
+def fit_budget(rows, budget):
+    """`rows` (oldest first) trimmed to `budget` bytes of JSON: the oldest finished servers go first, then, as a last
+    resort, the newest live ones. The timeline never makes the whole document too large."""
     sizes = [len(json.dumps(r, separators=(",", ":"))) + 1 for r in rows]
     total, keep = sum(sizes), [True] * len(rows)
-    for i, row in enumerate(rows):
-        if total <= TIMELINE_MAX_BYTES:
+    finished = [i for i, r in enumerate(rows) if r[7] is not None]
+    live = [i for i, r in enumerate(rows) if r[7] is None]
+    for i in finished + live[::-1]:
+        if total <= budget:
             break
-        if row[7] is not None:
-            keep[i], total = False, total - sizes[i]
+        keep[i], total = False, total - sizes[i]
     return [r for r, k in zip(rows, keep) if k]
 
 
-def timeline(records, runs, now):
+def timeline(records, runs, now, budget=None):
     """The servers of the last TIMELINE_DAYS, one row each, oldest start first: every finished attempt that got a node
-    (from the run records, the newest TIMELINE_MAX), and the current server of each run still in the cluster (from the
+    (from the run records; only the newest TIMELINE_MAX of those), and the current server of each run still in the cluster (from the
     BenchmarkRuns). A run whose record exists already is left out, so a server never shows twice. Only benchmark
-    servers are in these sources."""
+    servers are in these sources. The rows fit `budget` bytes (default TIMELINE_MAX_BYTES)."""
     since = now - dt.timedelta(days=TIMELINE_DAYS)
     rows = [server_row(r["vendor"], a["region"], a["zone"], r["sku"], a["capacity"], a["apiStart"], a["ready"], a["end"],
                        a["outcome"], now)
@@ -670,7 +672,7 @@ def timeline(records, runs, now):
                 rows.append(row)
         except Exception as e:
             log(f"timeline run skipped: {type(e).__name__}")
-    return {"days": TIMELINE_DAYS, "servers": fit_budget(sorted(rows, key=lambda r: r[5]))}
+    return {"days": TIMELINE_DAYS, "servers": fit_budget(sorted(rows, key=lambda r: r[5]), TIMELINE_MAX_BYTES if budget is None else budget)}
 
 
 # ---------- aggregate ----------
@@ -729,7 +731,7 @@ def build(api, repo, info, now):
         })
     new_types.sort(key=lambda n: n["firstAt"], reverse=True)
 
-    return {
+    doc = {
         "schema": SCHEMA_VERSION,
         "generatedAt": iso_minute(now),
         "resultsAt": iso_minute(repo.commit_time),
@@ -741,8 +743,12 @@ def build(api, repo, info, now):
         "newTypes": [{**n, "firstAt": iso_minute(n["firstAt"])} for n in new_types[:NEW_LIMIT]],
         "daily": [{"day": d, "byVendor": per_day[d]} for d in per_day],
         "provisioning": [provisioning(finished, v, now) for v in VENDORS],
-        "timeline": timeline(repo.records, runs, now),
     }
+    # The timeline gets the room the rest of the document leaves, so it can never make `encode` fail.
+    rest = len(json.dumps(doc, separators=(",", ":"), sort_keys=True))
+    left = MAX_OUTPUT_BYTES - rest - TIMELINE_MARGIN_BYTES
+    doc["timeline"] = timeline(repo.records, runs, now, min(TIMELINE_MAX_BYTES, left))
+    return doc
 
 
 def encode(doc):

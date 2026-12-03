@@ -101,8 +101,8 @@
     const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PX / Math.max(1, w * cssHeight)));
     const pw = Math.round(w * dpr), ph = Math.round(cssHeight * dpr);
     const ctx = canvas.getContext("2d");
+    canvas.style.height = `${cssHeight}px`;
     if (canvas.width !== pw || canvas.height !== ph) {
-      canvas.style.height = `${cssHeight}px`;
       canvas.width = pw;
       canvas.height = ph;
     }
@@ -120,8 +120,20 @@
   function ticks(t0, t1, px) {
     const steps = [300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400];
     const step = steps.find(s => (s / (t1 - t0)) * px >= 90) ?? 7 * 86400;
-    const out = [], offset = -new Date(t0 * 1000).getTimezoneOffset() * 60; // ticks on local hours and local midnights
-    for (let t = Math.ceil((t0 + offset) / step) * step - offset; t <= t1; t += step) out.push([t, step]);
+    const out = [];
+    if (step < 3600) { // minutes: the same in every time zone that is a whole number of quarter hours from UTC
+      for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) out.push([t, step]);
+      return out;
+    }
+    // Hours and days on local time, by calendar arithmetic, so a clock change in view does not shift the ticks.
+    const d = new Date(t0 * 1000);
+    d.setMinutes(0, 0, 0);
+    if (step >= 86400) d.setHours(0);
+    else d.setHours(Math.floor(d.getHours() / (step / 3600)) * (step / 3600));
+    for (; d.getTime() / 1000 <= t1; ) {
+      if (d.getTime() / 1000 >= t0) out.push([d.getTime() / 1000, step]);
+      if (step >= 86400) d.setDate(d.getDate() + step / 86400); else d.setHours(d.getHours() + step / 3600);
+    }
     return out;
   }
 
@@ -341,7 +353,7 @@
         } else if (dragStart) {
           const dx = ev.clientX - dragStart.x;
           if (Math.abs(dx) > 4) { dragged = true; document.body.classList.add("tl-dragging"); tip.hidden = true; }
-          pan(dragStart.end - (dx / plotPx()) * span);
+          if (dragged) pan(dragStart.end - (dx / plotPx()) * span); // a tap or click must not stop following
         }
       } else if (ev.pointerType === "mouse" && ev.target === chart) {
         const h = hitAt(ev);
