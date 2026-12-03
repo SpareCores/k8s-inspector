@@ -10,6 +10,16 @@ interface contract.
   "Waiting for capacity" (see below). Each shows cloud, server type, phase, done/total
   tasks with the state of each task, spot or on-demand, region, attempt and age. When nothing is running, the page
   says the cluster is idle and when the last run finished.
+- **Servers over time**: one box per benchmark server of the last 7 days, grouped by cloud and region, drawn on a canvas
+  (`timeline.js`; time axis in the visitor's local time). The light part of a box is the start-up (`api_start` to the
+  first task of the attempt, or `node_ready` in a record), the solid part the benchmark. Colour is the capacity type (spot
+  or on-demand); a `SpotInterrupted` end has a red cap and a `NodeLost` end a yellow one. A server that is up now ends at
+  "now" with a white edge. A Provisioning run with no node yet is a dashed outline: yellow when it is waiting for capacity
+  (the rule below), grey when it is starting; it has no region yet, so it sits in a row "not launched yet", last within
+  its cloud. The zoom range is 10 minutes to 7 days (buttons for 1 h to 7 days, 6 h by default), "Follow now" keeps the
+  view moving with the present (any pan stops it), and the view survives the minute refresh. Rows are packed from the boxes in view only, so empty regions
+  and clouds disappear; on a phone the region name sits above its lanes. Only benchmark servers are shown: control-plane
+  and other nodes are not in these sources, and the collector has no other API access.
 - **Finished runs, last 14 days**: finished runs per day.
 - **Coverage by cloud**, per vendor:
   - *can run*: types SCarpenter can start today (`available: true` in the offered listing, so within our quotas);
@@ -117,7 +127,7 @@ site deploy only keys outside `data/`.
    - The bucket policy lets only this CloudFront distribution read (OAC, `AWS:SourceArn` condition), and denies any
      `PutObject` from anyone that uses SSE-C, SSE-KMS, a storage class other than STANDARD, a website redirect
      header, or plain HTTP.
-   - The site files (`index.html`, `404.html`, `app.js`, `style.css`, `assets/`) sit at the bucket root and are uploaded
+   - The site files (`index.html`, `404.html`, `app.js`, `timeline.js`, `style.css`, `assets/`) sit at the bucket root and are uploaded
      by the `k8s-inspector` CI through the GitHub OIDC role `sc-site-benchmark-status-deploy`:
      - trust: `StringEquals` on `aud` (`sts.amazonaws.com`) and on the exact `sub` of the GitHub environment
        `benchmark-status` (`repo:SpareCores@<org id>/k8s-inspector@<repo id>:environment:benchmark-status`); the
@@ -127,7 +137,7 @@ site deploy only keys outside `data/`.
        waits for the invalidation) on this distribution; sessions of one hour;
      - the deploy syncs with `--exclude "data/*"`.
 
-## Output allowlist (`status.json`, schema 1, about 25 KB, capped at 512 KB)
+## Output allowlist (`status.json`, schema 1, about 150 KB, capped at 1 MiB)
 
 | Field | Validation |
 |---|---|
@@ -135,7 +145,7 @@ site deploy only keys outside `data/`.
 | `sku` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
 | `phase` | enum Pending, Provisioning, Running, Releasing, Publishing, Done, Failed, Cancelled |
 | `capacity` | enum spot, on-demand |
-| `region` | `^[a-z0-9][a-z0-9-]{1,39}$` (zone never) |
+| `region` | `^[A-Za-z0-9][A-Za-z0-9-]{1,39}$` (OVH has uppercase regions); a zone is published only in `timeline` |
 | `waitingForCapacity` | boolean computed from the checks above; `offeringsRefused`: small int or null; `lastRefusedAt`: time to the minute or null |
 | `attempt`, `done`, `total`, `tasks` count, `spotReclaims`, `minutes` | small non-negative ints |
 | `tasks[].name`, `tasks[].state` | name `^[a-z0-9_]{1,40}$`; state mapped to done, running, failed or pending |
@@ -143,13 +153,31 @@ site deploy only keys outside `data/`.
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
 | `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
+| `timeline` | `{"days": 7, "servers": [...]}`, sorted by start: the finished servers from the run records (at most the newest 5000) plus the servers of runs still in the cluster, trimmed to at most 700 KB of JSON and to the room the rest of the document leaves under the 1 MiB cap: the oldest finished servers go first and, as a last resort, the newest live ones, so the timeline can never make the document too large. A server is an array of 9 values, `[vendor, region, zone, sku, capacity, start, startupEnd, end, state]`: `vendor`, `sku`, `region` as above; `zone` `^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$` or null; `capacity` enum or null; `region`, `zone` and `capacity` are null for `waiting` and `starting` servers, which are not launched yet; `start`, `startupEnd`, `end` integer epoch seconds from times between 2020 and now+1h (`startupEnd` and `end` null when unknown or still up); `state` one of the attempt outcomes (Completed, SpotInterrupted, NodeLost, ProvisioningFailed, LaunchFailed, SpotUnavailable, SpotRejected, Cancelled, HarnessError) or `running`, `waiting`, `starting`. A server whose end is before its start is dropped; a `startupEnd` outside start and end is set to null |
 | `provisioning[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotTypes`, `spotTypesWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launches`, `launchesNoCapacity`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
 
 The schema number changes only when a field changes meaning or goes away; new fields are additive, and the page treats a
-missing `provisioning` as empty and ignores keys it does not know (an older document's `waves`), so the page and the collector can be deployed in either order.
+missing `provisioning` as empty, hides the timeline section when `timeline` is missing, and ignores keys it does not
+know (an older document's `waves`), so the page and the collector can be deployed in either order.
+
+The timeline comes from two sources the collector already reads, and adds no API access:
+- *Finished servers*: every attempt of a run record that got a node (`api_start`, `end` and `region` present) and ended
+  in the last 7 days: `api_start`, `node_ready`, `end`, `capacity_type`, `outcome` and `zone` of the attempt.
+- *Live servers*: the BenchmarkRuns still in the cluster (any phase but Pending), current attempt
+  (`status.attempts[-1]`) only. With a `node`, region, zone and capacity come from the status (the node is there),
+  `start` is the attempt's start and `startupEnd` the earliest `start` of the `status.tasks` of that attempt number. The
+  server is `running` until the controller closes the attempt (`end` and a valid `outcome`, which happens before
+  Publishing); from then on it is a finished server with that outcome, also in Done, Failed and Cancelled runs not yet
+  deleted. Without a node, a Provisioning run is `waiting` (the rule below) or `starting`, from the attempt's start (else
+  the run's creation time), with no region: the status region belongs to an earlier attempt, and launch failures carry no
+  region. Earlier attempts of a live run (an interrupted one, say) appear only when the run's record lands. A live box
+  starts at the attempt's start and the record's `api_start` replaces it; both include the capacity wait, so a box does
+  not jump much when its record arrives. A live run whose run record exists already is skipped (matched by run id,
+  which is never published), so a server never shows twice. Finished live servers older than 7 days are left out.
 
 Never published:
-- node and NodeClaim names, IPs, zones, run ids, labels, annotations and conditions;
+- node and NodeClaim names, IPs, run ids, labels, annotations and conditions;
+- zones, except in `timeline`;
 - `status.step` (images, commands, env), launch events and failures, `errorMsg`, exit codes;
 - prices and costs, `spec.regions`, the capacity policy, the controller config (`autoPlan`, the pause);
 - logs, Secrets, the commit hash, and the offered listing's refresh time.
@@ -190,7 +218,7 @@ an empty history.
 - **The default hostname**: the distribution's `*.cloudfront.net` name serves the same content. That is accepted:
   same files, same headers.
 - **Rendering**: the DOM is built with `createElement`/`textContent` only, enforced by Trusted Types. Lookups use
-  `Map`, and CSS class values are allowlisted on the client too. The page refuses a `status.json` over 1 MB.
+  `Map`, and CSS class values are allowlisted on the client too. The page refuses a `status.json` over 2 MB (the collector caps it at 1 MiB).
 - **No third parties**: no inline script or style, no third-party scripts or CDNs. Images (the cloud logos, the header
   logo and the favicon) load from `https://sparecores.com/assets/images/...`, Spare Cores' own site; the cloud logos
   come through Keeper's vendor `logo` field, which the collector publishes per vendor. Fonts stay in the site (Inter
@@ -232,13 +260,13 @@ The collector is a singleton on a consolidating node pool, so it can be moved at
 | T2 | Stored XSS through vendor-supplied names | server-side patterns; client `textContent` only; CSP plus Trusted Types | very low |
 | T2b | A hostile or broken logo URL or image (Keeper data, or sparecores.com compromised or down) | the URL is checked by a regex on the server and again on the client; SVGs load as `<img>`, so their scripts never run; `img-src` allows only the site and sparecores.com; `Referrer-Policy: no-referrer` sends no referrer; if sparecores.com is down, the page shows text only (a failed image is removed) | very low; a compromised sparecores.com could show a wrong image |
 | T3 | Compromise of the serving layer | nothing in the cluster serves the page; S3 and CloudFront are managed; the bucket is private and readable only by this distribution | very low |
-| T4 | Collector compromise or bug | read-only Kubernetes RBAC; no inbound; no Secrets; it can read full BenchmarkRun objects, which hold no Secret values (Secrets arrive through `secretKeyRef`). Its AWS role can only overwrite `data/status.json`, and CloudFront forces that path's content type, cache lifetime and a sandbox CSP, so it can't change the page's code or serve HTML. It could upload wrong numbers, or a large object (S3 has no size condition) to run up egress; the page refuses over 1 MB, the cost alarms fire, and versions allow rollback. **Egress is not restricted:** the SCarpenter-made Flatcar workers run no NetworkPolicy enforcer, so an egress policy would be intent, not a control. The real limits are the read-only RBAC, the PutObject-only role, the non-root read-only container and the absence of secrets | low; once an enforcer runs on the workers, add default-deny egress except DNS, the API server, GitHub, Keeper, and STS and S3 in eu-central-1, and prove it from the pod (a request to any other host must fail) |
+| T4 | Collector compromise or bug | read-only Kubernetes RBAC; no inbound; no Secrets; it can read full BenchmarkRun objects, which hold no Secret values (Secrets arrive through `secretKeyRef`). Its AWS role can only overwrite `data/status.json`, and CloudFront forces that path's content type, cache lifetime and a sandbox CSP, so it can't change the page's code or serve HTML. It could upload wrong numbers, or a large object (S3 has no size condition) to run up egress; the page refuses over 2 MB, the cost alarms fire, and versions allow rollback. **Egress is not restricted:** the SCarpenter-made Flatcar workers run no NetworkPolicy enforcer, so an egress policy would be intent, not a control. The real limits are the read-only RBAC, the PutObject-only role, the non-root read-only container and the absence of secrets | low; once an enforcer runs on the workers, add default-deny egress except DNS, the API server, GitHub, Keeper, and STS and S3 in eu-central-1, and prove it from the pod (a request to any other host must fail) |
 | T5a | Keeper unavailable, slow or serving stale or wrong answers | Keeper supplies only cosmetic data: cloud display names and logo URLs. On an error or an unusable answer the collector keeps the last good values (on a fresh start: vendor ids and no logos). Nothing else on the page depends on Keeper, and no Keeper API key is used | none |
 | T5 | Hostile content in sc-inspector-data (public; push needs SpareCores write access) or Keeper | same validation as T1 and T2; git hardening above; a bad record is skipped | wrong numbers possible; no code execution |
 | T6 | Request flood | CloudFront absorbs it; no origin in the cluster or the shared tunnel is involved; no query strings; `PriceClass_100`. There is no rate limit by default, and the account is already near the free tier, so a flood is billed from the first byte (about $0.085/GB and $0.01 per 10k requests); an attacker would pull the largest assets | medium; request, bytes and budget alarms, and a prepared WAF rate rule (about $6+/month while on) to switch on |
 | T7 | Page defaced through the site files | only the CI role can write them, and its trust policy admits only the `benchmark-status` environment, which deploys from `main` only; the role can't touch `data/`; bucket versioning for rollback | low |
 | T8 | Stale or broken data shown as current | `generatedAt` is shown, with a warning after 10 min; the last good document stays in S3; a site deploy can't delete it. `generatedAt` alone would keep advancing while the results are frozen, so the collector skips the upload when its last successful results refresh is more than 1 hour old, and the warning fires | low |
-| T9 | Operational intel (which cloud, region and type runs when) | region only, no zone, prices or node identities; results and task names are public already | accepted; failure counts shown, the owner's call |
+| T9 | Operational intel (which cloud, region and type runs when) | region and, on the timeline, zone; no prices or node identities; results and task names are public already | accepted; failure counts shown, the owner's call |
 | T10 | Framing, referrer leaks | `frame-ancestors 'none'`, XFO DENY, `no-referrer` | none |
 | T11 | Supply chain: git clone RCE bugs (e.g. CVE-2024-32002, CVE-2025-48384), base images | bare clone with no checkout, which those bugs need; no JS deps; stdlib-only Python; the collector image is rebuilt weekly without the layer cache, which picks up Alpine's git fixes, and sc-infra's automated pin bump rolls the new digest out | low |
 | T12 | Visitor privacy | no cookies, analytics, third-party requests or access logs | low |

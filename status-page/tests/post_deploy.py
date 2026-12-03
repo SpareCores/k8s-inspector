@@ -31,6 +31,7 @@ KNOWN = {  # path -> content type prefix
     "/index.html": "text/html",
     "/404.html": "text/html",
     "/app.js": "text/javascript",
+    "/timeline.js": "text/javascript",
     "/style.css": "text/css",
     "/assets/fonts/inter-v3-latin-ext_latin-regular.woff2": "font/woff2",
     "/assets/fonts/roboto-mono-v13-latin-ext_latin-regular.woff2": "font/woff2",

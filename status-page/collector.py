@@ -38,7 +38,9 @@ VENDORS = os.environ.get("VENDORS", "alicloud aws azure gcp hcloud oci ovh upclo
 
 VENDOR_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 SKU_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-REGION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+REGION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{1,39}$")  # OVH has uppercase regions, such as GRA11
+ZONE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")  # Azure zones are single digits
+RUN_ID_RE = re.compile(r"^r[0-9a-z-]{1,40}$")  # only to match a live run to its record; never published
 TASK_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$")
 # Keeper's vendor logo: only a Spare Cores SVG, as the page's CSP allows.
@@ -47,9 +49,13 @@ PROGRESS_RE = re.compile(r"^(\d{1,3})/(\d{1,3})$")
 RECORD_PATH_RE = re.compile(r"^data/([a-z][a-z0-9-]{1,31})/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/runs/r[0-9a-z-]{1,40}\.json$")
 ACTIVE_PHASES = ("Pending", "Provisioning", "Running", "Releasing", "Publishing")
 FINAL_PHASES = ("Done", "Failed", "Cancelled")
+LIVE_PHASES = ("Provisioning", "Running", "Releasing", "Publishing")  # phases of a run that may hold a server
 CAPACITY = ("spot", "on-demand")
 OUTCOMES = ("Completed", "SpotInterrupted", "NodeLost", "ProvisioningFailed", "LaunchFailed", "SpotUnavailable",
             "SpotRejected", "Cancelled", "HarnessError")
+# The state of a server on the timeline: how its attempt ended, or where a live one stands.
+TIMELINE_STATES = (*OUTCOMES, "running", "waiting", "starting")
+NOT_LAUNCHED = ("waiting", "starting")  # a run asking for a server: no region, zone or capacity yet
 # SCarpenter's launch error classes that mean "the cloud has no capacity" (runner.py: CAPACITY_CLASSES).
 CAPACITY_ERRORS = ("InsufficientCapacity", "ZoneUnusable")
 # The classes SCarpenter names in a NodeClaim's launch failure message (launch.py: CLASS_REASONS), and the prefix of its
@@ -61,6 +67,10 @@ RECENT_LIMIT = 25
 NEW_LIMIT = 50
 DAYS = 14
 PROVISIONING_DAYS = 30
+TIMELINE_DAYS = 7
+TIMELINE_MAX = 5000  # finished servers; the newest are kept
+TIMELINE_MARGIN_BYTES = 1000  # for the field name and the framing around the rows
+TIMELINE_MAX_BYTES = 700_000  # of JSON; build() gives it less when the rest of the document leaves less room
 MAX_ATTEMPTS = 50  # attempts read from one record
 MAX_SECONDS = 90 * 86400
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
@@ -70,7 +80,7 @@ MAX_RECORDS = 100_000  # 852 today; the scratch volume's size limit is the hard 
 MAX_META_BYTES = 64 * 1024
 MAX_METAS = 500_000  # task result files, about 84k today
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
-MAX_OUTPUT_BYTES = 512 * 1024
+MAX_OUTPUT_BYTES = 1024 * 1024  # the timeline can hold 5000 servers
 RECLONE_AFTER = dt.timedelta(days=1)
 # Past this age of the last successful results refresh nothing is uploaded, so the page's stale warning (which keys on
 # generatedAt) fires instead of showing frozen results as current.
@@ -450,10 +460,13 @@ def clean_active(run):
 def clean_attempt(a):
     """The fields of one attempt of a run record that the provisioning numbers need. The times stay datetimes."""
     candidates = as_dicts(a.get("launch_attempts"))[:MAX_ATTEMPTS]
+    region = match(REGION_RE, a.get("region"))
     return {
         "capacity": one_of(CAPACITY, a.get("capacity_type")),
         "outcome": one_of(OUTCOMES, a.get("outcome")),
-        "node": match(REGION_RE, a.get("region")) is not None,  # only an attempt that got a node has a region
+        "node": region is not None,  # only an attempt that got a node has a region
+        "region": region,
+        "zone": match(ZONE_RE, a.get("zone")),
         "apiStart": parse_time(a.get("api_start")),
         "apiEnd": parse_time(a.get("api_end")),
         "machineStart": parse_time(a.get("machine_start")),
@@ -496,6 +509,7 @@ def clean_record(rec):
     return {
         "vendor": vendor,
         "sku": sku,
+        "runId": match(RUN_ID_RE, rec.get("run_id")),
         "phase": phase,
         "endedAt": ended,
         "minutes": round((ended - started).total_seconds() / 60) if started and ended >= started else None,
@@ -576,6 +590,91 @@ def provisioning(records, vendor, now):
     }
 
 
+# ---------- timeline ----------
+
+def server_row(vendor, region, zone, sku, capacity, start, ready, end, state, now):
+    """One timeline row, or None: [vendor, region, zone, sku, capacity, start, startupEnd, end, state] with times in epoch
+    seconds. Every value is checked; `zone`, `capacity`, `startupEnd` and `end` may be null, and `region` for a server
+    that is not launched yet (waiting, starting). A finished state needs an end and a live one has none. A start-up end
+    that is out of order is dropped; an end before the start drops the server."""
+    vendor, region, sku, state = match(VENDOR_RE, vendor), match(REGION_RE, region), match(SKU_RE, sku), one_of(TIMELINE_STATES, state)
+    latest = now + dt.timedelta(hours=1)
+    start, ready, end = (t if t and EPOCH <= t <= latest else None for t in (start, ready, end))
+    launched = state not in NOT_LAUNCHED
+    if not (vendor and sku and state and start) or (launched and not region) or (state in OUTCOMES) != (end is not None):
+        return None
+    if end and end < start:
+        return None
+    if ready and (ready < start or (end and ready > end)):
+        ready = None
+    epoch = lambda t: int(t.timestamp()) if t else None
+    return [vendor, region if launched else None, match(ZONE_RE, zone) if launched else None, sku,
+            one_of(CAPACITY, capacity) if launched else None, epoch(start), epoch(ready), epoch(end), state]
+
+
+def live_server(run, now):
+    """The server of a BenchmarkRun still in the cluster, from its current attempt, or None. With a node, the server sits in
+    the run's region and zone (the node's): "running", or finished when the controller has closed the attempt (`end` and
+    `outcome`, which happens before Publishing). Its start-up ends when the first task of that attempt starts. Without a
+    node, a Provisioning run is "waiting" for capacity or "starting", in no region yet."""
+    spec, status = as_dict(run.get("spec")), as_dict(run.get("status"))
+    phase = one_of((*LIVE_PHASES, *FINAL_PHASES), status.get("phase"))
+    if not phase or spec.get("database"):
+        return None
+    attempts = as_dicts(status.get("attempts"))
+    attempt = attempts[-1] if attempts else {}
+    start = parse_time(attempt.get("start"))
+    if attempt.get("node"):
+        n = small_int(attempt.get("n"), 100)
+        tasks = [t for x in as_dicts(status.get("tasks")) if n is not None and x.get("attempt") == n and (t := parse_time(x.get("start")))]
+        outcome, end = one_of(OUTCOMES, attempt.get("outcome")), parse_time(attempt.get("end"))
+        if not (outcome and end) and phase in FINAL_PHASES:
+            return None  # a finished run without a closed attempt has no server
+        return server_row(spec.get("vendor"), status.get("region"), status.get("zone"), spec.get("sku"),
+                          status.get("capacityType"), start, min(tasks, default=None), end if outcome else None,
+                          outcome or "running", now)
+    if phase != "Provisioning":
+        return None
+    state = "waiting" if waiting_for_capacity(status)[0] else "starting"
+    return server_row(spec.get("vendor"), None, None, spec.get("sku"), None,
+                      start or parse_time(as_dict(run.get("metadata")).get("creationTimestamp")), None, None, state, now)
+
+
+def fit_budget(rows, budget):
+    """`rows` (oldest first) trimmed to `budget` bytes of JSON: the oldest finished servers go first, then, as a last
+    resort, the newest live ones. The timeline never makes the whole document too large."""
+    sizes = [len(json.dumps(r, separators=(",", ":"))) + 1 for r in rows]
+    total, keep = sum(sizes), [True] * len(rows)
+    finished = [i for i, r in enumerate(rows) if r[7] is not None]
+    live = [i for i, r in enumerate(rows) if r[7] is None]
+    for i in finished + live[::-1]:
+        if total <= budget:
+            break
+        keep[i], total = False, total - sizes[i]
+    return [r for r, k in zip(rows, keep) if k]
+
+
+def timeline(records, runs, now, budget=None):
+    """The servers of the last TIMELINE_DAYS, one row each, oldest start first: every finished attempt that got a node
+    (from the run records; only the newest TIMELINE_MAX of those), and the current server of each run still in the cluster (from the
+    BenchmarkRuns). A run whose record exists already is left out, so a server never shows twice. Only benchmark
+    servers are in these sources. The rows fit `budget` bytes (default TIMELINE_MAX_BYTES)."""
+    since = now - dt.timedelta(days=TIMELINE_DAYS)
+    rows = [server_row(r["vendor"], a["region"], a["zone"], r["sku"], a["capacity"], a["apiStart"], a["ready"], a["end"],
+                       a["outcome"], now)
+            for r in records for a in r["attempts"] if a["region"] and a["apiStart"] and a["end"] and a["end"] >= since]
+    rows = sorted((r for r in rows if r), key=lambda r: r[5])[-TIMELINE_MAX:]
+    recorded = {r["runId"] for r in records if r["runId"]}
+    for run in runs:
+        try:
+            row = None if match(RUN_ID_RE, as_dict(run.get("spec")).get("runId")) in recorded else live_server(run, now)
+            if row and (row[7] is None or row[7] >= since.timestamp()):
+                rows.append(row)
+        except Exception as e:
+            log(f"timeline run skipped: {type(e).__name__}")
+    return {"days": TIMELINE_DAYS, "servers": fit_budget(sorted(rows, key=lambda r: r[5]), TIMELINE_MAX_BYTES if budget is None else budget)}
+
+
 # ---------- aggregate ----------
 
 def build(api, repo, info, now):
@@ -583,8 +682,9 @@ def build(api, repo, info, now):
         raise RuntimeError("results not loaded yet")  # never replace a good document with an empty history
     if now - repo.refreshed_at > MAX_RESULTS_AGE:
         raise RuntimeError("results refresh keeps failing")  # no upload: the page's stale warning fires
+    runs = as_dicts(api.get(RUN_LIST).get("items"))
     active = []
-    for run in as_dicts(api.get(RUN_LIST).get("items")):
+    for run in runs:
         try:
             if a := clean_active(run):
                 active.append(a)
@@ -631,7 +731,7 @@ def build(api, repo, info, now):
         })
     new_types.sort(key=lambda n: n["firstAt"], reverse=True)
 
-    return {
+    doc = {
         "schema": SCHEMA_VERSION,
         "generatedAt": iso_minute(now),
         "resultsAt": iso_minute(repo.commit_time),
@@ -644,6 +744,11 @@ def build(api, repo, info, now):
         "daily": [{"day": d, "byVendor": per_day[d]} for d in per_day],
         "provisioning": [provisioning(finished, v, now) for v in VENDORS],
     }
+    # The timeline gets the room the rest of the document leaves, so it can never make `encode` fail.
+    rest = len(json.dumps(doc, separators=(",", ":"), sort_keys=True))
+    left = MAX_OUTPUT_BYTES - rest - TIMELINE_MARGIN_BYTES
+    doc["timeline"] = timeline(repo.records, runs, now, min(TIMELINE_MAX_BYTES, left))
+    return doc
 
 
 def encode(doc):

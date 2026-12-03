@@ -411,6 +411,16 @@ class Provisioning(unittest.TestCase):
             self.assertEqual((a["waitS"], a["tries"]), (None, None), bad)
         self.assertIsNone(c.seconds(float("nan")))
 
+    def test_uppercase_region_counts_as_a_node(self):
+        """OVH regions such as GRA11 are uppercase: they count as nodes in the provisioning numbers and show in Now."""
+        rec = record(attempt(5, region="GRA11"), vendor="ovh")
+        self.assertTrue(rec["attempts"][0]["node"])
+        self.assertEqual(c.provisioning([rec], "ovh", NOW)["startSpot"]["n"], 1)
+        self.assertEqual(c.clean_active(run(vendor="ovh", sku="b2-7"))["region"], "eu-central-1")
+        r = run(vendor="ovh", sku="b2-7")
+        r["status"]["region"] = "GRA11"
+        self.assertEqual(c.clean_active(r)["region"], "GRA11")
+
     def test_poisoned_attempt_fields(self):
         a = attempt(5, capacity="<b>", outcome="x" * 100, region="<script>", capacity_wait_s="9", launch_attempts_tried=True,
                     launch_attempts="junk")
@@ -436,6 +446,213 @@ class Provisioning(unittest.TestCase):
         doc = c.build(FakeAPI([run() for _ in range(300)]), FakeRepoWith(runs), {}, NOW)
         self.assertEqual(len(doc["provisioning"]), len(c.VENDORS))
         self.assertLess(len(c.encode(doc)), c.MAX_OUTPUT_BYTES)
+
+
+def ep(**kw):
+    """Epoch seconds of NOW minus a delta, as the timeline publishes them."""
+    return int((NOW - dt.timedelta(**kw)).timestamp())
+
+
+def live_run(phase="Running", attempt_n=1, node="bench-1", started=dict(minutes=30), tasks=(), closed=None, **status):
+    """A BenchmarkRun of the timeline: spec.runId, the current attempt and its tasks."""
+    attempts = [{"n": attempt_n, "start": ago(**started)}] if started else []
+    if attempts and node:
+        attempts[0]["node"] = node
+    if attempts and closed:  # the controller closes the attempt: (minutes ago, outcome)
+        attempts[0].update(end=ago(minutes=closed[0]), outcome=closed[1])
+    return {"metadata": {"creationTimestamp": ago(hours=2)},
+            "spec": {"vendor": "aws", "sku": "m5.large", "runId": "r20261202t1000-ab12", "regions": ["eu-west-1", "us-east-1"]},
+            "status": {"phase": phase, "capacityType": "spot", "region": "eu-central-1", "zone": "eu-central-1a",
+                       "attempts": attempts, "tasks": list(tasks), **status}}
+
+
+class Timeline(unittest.TestCase):
+    def servers(self, records=(), runs=()):
+        return c.timeline(list(records), list(runs), NOW)["servers"]
+
+    def test_finished_attempt_from_a_record(self):
+        rec = record(attempt(5, outcome="SpotInterrupted", zone="eu-central-1a", end_ago=4.5), vendor="gcp", sku="n2-standard-2")
+        doc = c.timeline([rec], [], NOW)
+        self.assertEqual(doc["days"], 7)
+        self.assertEqual(doc["servers"], [["gcp", "eu-central-1", "eu-central-1a", "n2-standard-2", "spot", ep(hours=5),
+                                           ep(hours=5) + 90, ep(hours=4.5), "SpotInterrupted"]])
+
+    def test_every_attempt_with_a_node_counts_and_the_rest_do_not(self):
+        rec = record(attempt(8, outcome="NodeLost", end_ago=7), attempt(6, outcome="ProvisioningFailed", region=None, node_ready=None),
+                     attempt(5, capacity="on-demand", zone=None), attempt(4, api_start=None))
+        rows = self.servers([rec])
+        self.assertEqual([(r[4], r[2], r[8]) for r in rows], [("spot", None, "NodeLost"), ("on-demand", None, "Completed")])
+
+    def test_seven_day_cutoff_is_on_the_end(self):
+        old = record(attempt(7 * 24 + 5))  # ended 7 days and 4 hours ago
+        edge = record(attempt(7 * 24 + 0.5))  # ended 30 min inside the window, started before it
+        self.assertEqual([r[5] for r in self.servers([old, edge])], [ep(hours=7 * 24 + 0.5)])
+
+    def test_running_server_startup_ends_at_the_first_task_of_the_current_attempt(self):
+        tasks = [{"name": "a", "attempt": 1, "start": ago(minutes=25)},  # an earlier attempt: ignored
+                 {"name": "b", "attempt": 2, "start": ago(minutes=11)}, {"name": "c", "attempt": 2, "start": ago(minutes=9)},
+                 {"name": "d", "attempt": 2}, {"name": "e", "attempt": 2, "start": "junk"}]
+        row = self.servers(runs=[live_run(attempt_n=2, tasks=tasks)])[0]
+        self.assertEqual(row, ["aws", "eu-central-1", "eu-central-1a", "m5.large", "spot", ep(minutes=30), ep(minutes=11), None, "running"])
+        self.assertIsNone(self.servers(runs=[live_run(attempt_n=3, tasks=tasks)])[0][6], "no task of this attempt yet")
+
+    def test_only_the_current_attempt_is_shown(self):
+        r = live_run()
+        r["status"]["attempts"] = [{"n": 1, "start": ago(hours=3), "node": "old"}, {"n": 2, "start": ago(minutes=5), "node": "new"}]
+        self.assertEqual([x[5] for x in self.servers(runs=[r])], [ep(minutes=5)])
+
+    def test_waiting_and_starting_have_no_region(self):
+        ice = {"time": ago(minutes=2), "message": "InsufficientCapacity (x): none"}
+        starting = live_run("Provisioning", node=None)
+        waiting = live_run("Provisioning", node=None, launchFailures=[ice])
+        waiting["spec"]["sku"] = "w1"
+        rows = {r[3]: r for r in self.servers(runs=[starting, waiting])}
+        self.assertEqual(rows["m5.large"][8], "starting")
+        self.assertEqual(rows["w1"][8], "waiting")
+        for r in rows.values():  # the run's region is the previous attempt's: not published for a server not launched yet
+            self.assertEqual(r[1:5], [None, None, r[3], None])
+            self.assertEqual((r[5], r[6], r[7]), (ep(minutes=30), None, None))
+
+    def test_provisioning_start_falls_back_to_the_creation_time(self):
+        row = self.servers(runs=[live_run("Provisioning", node=None, started=None)])[0]
+        self.assertEqual((row[5], row[8]), (ep(hours=2), "starting"))
+
+    def test_publishing_run_with_a_closed_attempt_is_a_finished_server(self):
+        tasks = [{"name": "a", "attempt": 1, "start": ago(minutes=25)}]
+        run_ = live_run("Publishing", tasks=tasks, closed=(5, "Completed"))
+        self.assertEqual(self.servers(runs=[run_])[0],
+                         ["aws", "eu-central-1", "eu-central-1a", "m5.large", "spot", ep(minutes=30), ep(minutes=25), ep(minutes=5), "Completed"])
+        interrupted = live_run("Releasing", closed=(5, "SpotInterrupted"))
+        self.assertEqual(self.servers(runs=[interrupted])[0][7:], [ep(minutes=5), "SpotInterrupted"])
+        self.assertEqual(self.servers(runs=[live_run("Publishing", closed=(5, "<b>"))])[0][7:], [None, "running"],
+                         "an unknown outcome leaves it running")
+
+    def test_runs_not_yet_deleted_after_finishing(self):
+        done = live_run("Done", closed=(5, "Completed"))
+        self.assertEqual([r[8] for r in self.servers(runs=[done, live_run("Failed", closed=(4, "NodeLost"))])], ["Completed", "NodeLost"])
+        self.assertEqual(self.servers(runs=[live_run("Cancelled")]), [], "no closed attempt, no server")
+        old = live_run("Done", started=dict(days=9), closed=(60 * 24 * 8, "Completed"))
+        self.assertEqual(self.servers(runs=[old]), [], "outside the window")
+
+    def test_done_run_with_a_record_is_deduplicated(self):
+        rec = c.clean_record({"vendor": "aws", "sku": "m5.large", "phase": "Done", "run_id": "r20261202t1000-ab12",
+                              "attempts": [attempt(2)]})
+        done = live_run("Done", closed=(5, "Completed"))
+        self.assertEqual(len(self.servers([rec], [done])), 1)
+        self.assertEqual(len(self.servers([], [done])), 1)
+
+    def test_other_phases_and_runs_without_node_are_not_servers(self):
+        runs = [live_run("Pending", node=None), live_run("Running", node=None), live_run("Done", node=None),
+                live_run("Provisioning", node=None)]
+        runs[-1]["spec"]["database"] = {"engine": "postgres"}
+        self.assertEqual(self.servers(runs=runs), [])
+
+    def test_live_run_with_a_record_is_not_counted_twice(self):
+        rec = c.clean_record({"vendor": "aws", "sku": "m5.large", "phase": "Done", "run_id": "r20261202t1000-ab12",
+                              "attempts": [attempt(2)]})
+        self.assertEqual(len(self.servers([rec], [live_run("Publishing")])), 1)
+        self.assertEqual(len(self.servers([rec], [live_run("Publishing"), live_run(attempt_n=2)])), 1)
+        other = live_run()
+        other["spec"]["runId"] = "r20261202t1000-ffff"
+        self.assertEqual(len(self.servers([rec], [other])), 2)
+
+    def test_uppercase_region_and_zone(self):
+        rows = self.servers([record(attempt(3, region="GRA11", zone="GRA11-A"), vendor="ovh")])
+        self.assertEqual((rows[0][1], rows[0][2]), ("GRA11", "GRA11-A"))
+        self.assertEqual(self.servers([record(attempt(3, zone="1"), vendor="azure")])[0][2], "1")
+
+    def test_invalid_values_are_dropped(self):
+        bad_region = record(attempt(3, region="eu<script>"))
+        out_of_order = record(attempt(5, end_ago=6))  # ends an hour before it starts
+        late_ready = record(attempt(5, end_ago=4.99, node_ready=ago(hours=4)))  # ready after the end
+        early_ready = record(attempt(5, node_ready=ago(hours=6)))
+        bad_state = record(attempt(5, outcome="<b>"))
+        bad_zone = record(attempt(5, zone="a b<"))
+        bad_cap = record(attempt(5, capacity="free"))
+        future = record(attempt(-3, end_ago=-4))  # starts in 3 hours
+        self.assertEqual(self.servers([bad_region, out_of_order, bad_state, future]), [])
+        rows = self.servers([late_ready, early_ready, bad_zone, bad_cap])
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([r[6] for r in rows], [None, None, rows[2][6], rows[3][6]], "an out-of-order startupEnd is dropped")
+        self.assertEqual((rows[2][2], rows[3][4]), (None, None))
+        self.assertEqual(self.servers(runs=[live_run(), live_run(region="x"), live_run(started=dict(minutes=-90))]), [self.servers(runs=[live_run()])[0]])
+        for state in ("waiting", "starting"):  # a server not launched yet is never given a region
+            self.assertEqual(c.server_row("aws", "eu-west-1", "z", "m5.large", "spot", NOW, None, None, state, NOW)[1:5],
+                             [None, None, "m5.large", None])
+
+    def test_live_servers_are_never_cut_by_the_cap(self):
+        recs = [record(attempt(i + 2)) for i in range(5)]
+        with mock.patch.object(c, "TIMELINE_MAX", 2):
+            rows = self.servers(recs, [live_run(started=dict(days=6))])
+        self.assertEqual([r[8] for r in rows], ["running", "Completed", "Completed"])
+
+    def test_byte_budget_drops_the_oldest_finished_first(self):
+        recs = [record(attempt(i + 2)) for i in range(10)]
+        with mock.patch.object(c, "TIMELINE_MAX_BYTES", 400):
+            rows = self.servers(recs, [live_run(started=dict(days=6))])
+        self.assertLess(len(rows), 11)
+        self.assertEqual(rows[0][8], "running")
+        self.assertEqual([r[5] for r in rows[1:]], [ep(hours=i + 2) for i in range(len(rows) - 2, -1, -1)], "the newest finished ones stay")
+
+    def test_sorted_by_start_and_capped_at_the_newest(self):
+        recs = [record(attempt(i + 2)) for i in range(5)]
+        rows = self.servers(recs[::-1] + [record(attempt(1, end_ago=0.5))])
+        self.assertEqual([r[5] for r in rows], sorted(r[5] for r in rows))
+        with mock.patch.object(c, "TIMELINE_MAX", 3):
+            kept = self.servers(recs)
+        self.assertEqual([r[5] for r in kept], [ep(hours=4), ep(hours=3), ep(hours=2)])
+
+    def test_in_the_document_and_json_safe(self):
+        doc = c.build(FakeAPI([live_run(), live_run("Provisioning", node=None)]), FakeRepoWith([record(attempt(5))]), {}, NOW)
+        self.assertEqual(set(doc["timeline"]), {"days", "servers"})
+        self.assertEqual(len(doc["timeline"]["servers"]), 3)
+        self.assertEqual(doc["schema"], 1)
+        for secret in ("bench-1", "ab12"):
+            self.assertNotIn(secret, c.encode(doc))
+
+    def test_full_timeline_fits_the_size_cap(self):
+        rows = [["upcloud", "us-nyc1", "us-nyc1-a", "DEV-16xCPU-64GB-A100", "on-demand", 1_900_000_000 + i, 1_900_000_100 + i,
+                 1_900_005_000 + i, "SpotInterrupted"] for i in range(c.TIMELINE_MAX)]
+        self.assertLess(len(c.encode({"schema": 1, "timeline": {"days": 7, "servers": rows}})), c.MAX_OUTPUT_BYTES - 100_000)
+
+
+class TimelineWorstCase(unittest.TestCase):
+    def test_full_timeline_of_maximum_length_values_fits(self):
+        vendor, sku, region, zone = "v" * 32, "s" * 64, "R" * 40, "Z" * 40
+        recs = [record(attempt(1 + 160 * i / c.TIMELINE_MAX, region=region, zone=zone, end_ago=0.5 + 160 * i / c.TIMELINE_MAX),
+                       vendor=vendor, sku=sku) for i in range(c.TIMELINE_MAX)]
+        ice = {"outcome": "InsufficientCapacity", "capacity_type": "spot"}
+        provisioning_runs = [record(attempt(48 * i + 5, launch_attempts_tried=50, launch_attempts=[ice] * 50, capacity_wait_s=99999),
+                                    vendor=v, sku=f"type{i}") for v in c.VENDORS for i in range(40)]
+        live = [live_run() for _ in range(300)]
+        doc = c.build(FakeAPI(live), FakeRepoWith(recs + provisioning_runs), {}, NOW)
+        body = c.encode(doc)  # does not raise
+        servers = doc["timeline"]["servers"]
+        self.assertLess(len(servers), c.TIMELINE_MAX + 300)
+        self.assertEqual(sum(1 for r in servers if r[8] == "running"), 300, "live servers stay")
+        self.assertLess(len(body), c.MAX_OUTPUT_BYTES)
+
+
+class TimelineRoom(unittest.TestCase):
+    def test_many_active_runs_leave_the_timeline_less_room_and_never_fail_encode(self):
+        recs = [record(attempt(1 + i / 100)) for i in range(2000)]
+        live = [live_run(tasks=[{"name": f"task_{k}", "attempt": 1, "start": ago(minutes=5)} for k in range(40)])
+                for _ in range(550)]
+        doc = c.build(FakeAPI(live), FakeRepoWith(recs), {}, NOW)
+        body = c.encode(doc)  # does not raise
+        self.assertLess(len(body), c.MAX_OUTPUT_BYTES)
+        servers = doc["timeline"]["servers"]
+        self.assertLess(len(servers), 2000 + 550)
+
+    def test_live_rows_go_last_when_nothing_else_is_left(self):
+        rows = [["aws", "eu-central-1", None, "m5.large", "spot", 1_900_000_000 + i, None, None if i % 2 else 1_900_000_900 + i,
+                 "running" if i % 2 else "Completed"] for i in range(10)]
+        self.assertEqual(c.fit_budget(rows, 10_000), rows)
+        kept = c.fit_budget(rows, 300)
+        self.assertLess(len(kept), 10)
+        self.assertEqual(c.fit_budget(rows, 0), [])
+        only_live = [r for r in rows if r[7] is None]
+        self.assertEqual(c.fit_budget(only_live, 180), only_live[:2], "the newest live rows go first")
 
 
 class FakeRepoWith(FakeRepo):
