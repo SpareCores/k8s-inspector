@@ -9,7 +9,8 @@ from the newest of its variant metas, so the planner sees the subtask as done wi
 Finally the legacy `llm/`, `vllm/` folders and `schedule/llm`, `schedule/vllm` go, including those of failed runs.
 A subtask of the group that has no rows in an exit code 0 run was not reached by the monolithic run: it gets only a
 schedule meta with exit code -2 (no variant folder, no stdout), which the planner treats as final, so it does not rerun
-(a model with rows in any variant gets its real meta instead). A failed legacy run gets nothing: its subtasks are due.
+(a model with rows in any variant gets its real meta instead). A failed legacy run, and an exit code 0 run with no or
+empty stdout (a hidden failure), gets nothing: its subtasks are due.
 A run whose hash is not the
 current legacy hash (a `RERUN_` request or an older task definition) is migrated, but its subtasks get
 `RERUN_<subtask hash>` as `task_hash`, so the data stays in the tree and the subtasks are still due.
@@ -225,8 +226,10 @@ def convert_run(
     try:
         stdout = (run_dir / "stdout").read_text(encoding="utf-8")
     except OSError:
-        summary.skipped["no stdout"] += 1  # no rows at all: every subtask is unreached
         stdout = ""
+    if not stdout.strip():  # a hidden failure (nothing was benchmarked): like a failed run, the subtasks are due
+        summary.skipped["no stdout"] += 1
+        return [], []
     by_model, unparsable = split_rows(group, stdout)
     if unparsable:
         print(f"warning: {run_dir}: {unparsable} lines without a model dropped", file=sys.stderr)
@@ -240,7 +243,7 @@ def convert_run(
         sub = key.split(tasks.SUBTASK_SEPARATOR, 1)[1]
         meta = subtask_meta(parent, group, sub, model, run_dir, rows)
         converted.append((sub, meta, "".join(line for line, _ in rows)))
-    if not converted and stdout:
+    if not converted:
         summary.skipped["no rows"] += 1
     if parent.get("task_hash") != LEGACY_HASHES[group]:
         return converted, []  # a RERUN_ or stale parent: what it did not reach stays due, no meta

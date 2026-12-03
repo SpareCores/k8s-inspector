@@ -156,6 +156,22 @@ def test_unreached_meta_never_overrides_a_real_one(checkout):
     assert read_meta(server / "schedule" / "llm__phi_4" / "meta.json")["exit_code"] == -2
 
 
+@pytest.mark.parametrize("empty", [True, False])
+def test_run_without_stdout_leaves_its_subtasks_due(checkout, empty):
+    stdout = checkout / LLM / "0" / "llm" / "stdout"
+    if empty:
+        stdout.write_text("")
+    else:
+        stdout.unlink()
+
+    summary = migrate.migrate(checkout)
+
+    server = checkout / LLM
+    assert not list(server.glob("*/llm__*")) and not (server / "0" / "llm").exists()
+    assert not (server / "schedule" / "llm").exists()
+    assert summary.skipped["no stdout"] == 1 and summary.unreached == {"vllm": 4}
+
+
 def test_stale_parent_writes_no_unreached_metas(checkout):
     migrate.migrate(checkout)
 

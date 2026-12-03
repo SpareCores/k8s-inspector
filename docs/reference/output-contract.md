@@ -122,7 +122,7 @@ leave out the model load and the last test; those of a vllm subtask come from th
 
 A subtask that an exit code 0 legacy run never reached has no folder, only a `schedule/<task>/meta.json` with exit code
 `-2` and `error_msg` `skipped: not reached by the monolithic run` (the other fields, `start` and `end` included, are the
-legacy run's): the planner treats it as final, so it does not rerun. Failed legacy runs leave nothing, their subtasks run.
+legacy run's): the planner treats it as final, so it does not rerun. Failed legacy runs and exit code 0 runs with no or empty stdout leave nothing, their subtasks run.
 
 Exit codes: [exit codes](exit-codes.md).
 
