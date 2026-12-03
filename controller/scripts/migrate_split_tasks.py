@@ -1,0 +1,236 @@
+"""One-time migration of an sc-inspector-data checkout from the monolithic llm and vllm tasks to their subtasks.
+
+Usage: python scripts/migrate_split_tasks.py [--dry-run] <path to the sc-inspector-data checkout>
+
+For every `data/<vendor>/<server>/<variant>/llm|vllm/` whose `meta.json` has `exit_code` 0, the stdout rows are split
+by model (llm: basename of `model_filename`, vllm: `model_id`) and each model with rows becomes the subtask folder
+`<group>__<sub>/` (stdout and meta.json). The subtask's schedule meta `schedule/<group>__<sub>/meta.json` is written
+from the newest of its variant metas, so the planner sees the subtask as done with the current catalogue hash.
+Finally the legacy `llm/`, `vllm/` folders and `schedule/llm`, `schedule/vllm` go, including those of failed runs.
+Models without rows, failed runs and runs with a `RERUN_` hash get no subtask folder: their subtasks are due.
+
+The subtask names and hashes come from the catalogue of this checkout, so run it from the commit that is deployed.
+Deterministic; a second run finds nothing to do. Commit the result to sc-inspector-data as one commit.
+"""
+
+import argparse
+import json
+import re
+import shutil
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from k8s_inspector import tasks
+
+GROUPS = ("llm", "vllm")
+RERUN_PREFIX = "RERUN_"
+STDERR_TIME = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),(\d{3}) - ")
+
+
+@dataclass
+class Summary:
+    servers: int = 0
+    subtask_folders: int = 0  # written
+    schedule_metas: int = 0  # written
+    removed: int = 0  # legacy folders removed
+    unknown_models: Counter = field(default_factory=Counter)  # (group, model) -> rows
+    skipped: Counter = field(default_factory=Counter)  # reason -> legacy folders
+
+    def lines(self) -> list[str]:
+        lines = [
+            f"servers with llm or vllm data: {self.servers}",
+            f"subtask folders written: {self.subtask_folders}",
+            f"schedule metas written: {self.schedule_metas}",
+            f"legacy folders removed: {self.removed}",
+            f"unknown models: {sum(self.unknown_models.values())} rows in {len(self.unknown_models)} models",
+        ]
+        lines += [f"  {group} {model}: {rows} rows" for (group, model), rows in sorted(self.unknown_models.items())]
+        lines.append(f"skipped legacy folders: {sum(self.skipped.values())}")
+        lines += [f"  {reason}: {count}" for reason, count in sorted(self.skipped.items())]
+        return lines
+
+
+def row_model(group: str, row: dict) -> str | None:
+    """The model a stdout row is of: llm `model_filename` (a path in /models), vllm `model_id` (the Hugging Face id)."""
+    if group == "llm":
+        filename = row.get("model_filename")
+        return filename.rsplit("/", 1)[-1] if filename else None
+    return row.get("model_id") or row.get("model")
+
+
+def split_rows(group: str, stdout: str) -> tuple[dict[str, list[tuple[str, dict]]], int]:
+    """`({model: [(line, row)]}, unparsable line count)`, lines as they are in the file, in file order."""
+    by_model: dict[str, list[tuple[str, dict]]] = {}
+    unparsable = 0
+    for line in stdout.splitlines(keepends=True):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            model = row_model(group, row)
+        except ValueError, AttributeError:
+            model = None
+        if model is None:
+            unparsable += 1
+        else:
+            by_model.setdefault(model, []).append((line, row))
+    return by_model, unparsable
+
+
+def llm_times(rows: list[dict]) -> tuple[str, str] | None:
+    """First and last `test_time` of the rows (`2026-04-04T11:51:40Z`) as naive UTC, like the meta times."""
+    times = sorted(row["test_time"].rstrip("Z") for row in rows if row.get("test_time"))
+    return (times[0], times[-1]) if times else None
+
+
+def vllm_times(stderr: str, model_id: str, short_name: str | None) -> tuple[str, str] | None:
+    """The time of the log line that starts the model's server and of the last line that reports its rows."""
+    start = end = None
+    for line in stderr.splitlines():
+        match = STDERR_TIME.match(line)
+        if not match:
+            continue
+        timestamp = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").replace(microsecond=int(match[2]) * 1000)
+        if start is None and f"vllm serve {model_id} " in line:
+            start = timestamp
+        if short_name and f" rows model={short_name} " in line:
+            end = timestamp
+    if start is None or end is None or end < start:
+        return None
+    return start.isoformat(), end.isoformat()
+
+
+def subtask_meta(parent: dict, group: str, run_dir: Path, rows: list[tuple[str, dict]]) -> dict:
+    """The parent's meta with the subtask's hash, times, stdout size and `migrated_from`."""
+    model = row_model(group, rows[0][1])
+    if group == "llm":
+        times = llm_times([row for _, row in rows])
+    else:
+        stderr_path = run_dir / "stderr"
+        stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.exists() else ""
+        times = vllm_times(stderr, model, rows[0][1].get("model"))
+    sub = tasks.subtask_for_model(group, model).split(tasks.SUBTASK_SEPARATOR, 1)[1]
+    meta = dict(parent)
+    meta["task_hash"] = tasks.subtask_hash(group, sub)
+    meta["start"], meta["end"] = times or (parent.get("start"), parent.get("end"))
+    meta["stdout_bytes"] = len("".join(line for line, _ in rows).encode())
+    meta["stderr_bytes"] = 0
+    meta["outputs"] = ["stdout"]
+    meta["migrated_from"] = {
+        "task": group,
+        "run_id": parent.get("run_id"),
+        "task_hash": parent.get("task_hash"),
+    }
+    return meta
+
+
+def dump_meta(meta: dict) -> str:
+    """Compact JSON without a trailing newline, as the publisher writes meta.json."""
+    return json.dumps(meta, separators=(",", ":"), ensure_ascii=False)
+
+
+def newest(metas: list[dict]) -> dict:
+    """The schedule meta of a subtask: the one that ended last (`render.select_schedule_meta` for successes)."""
+    return max(metas, key=lambda meta: (meta["end"], meta["start"]))
+
+
+def migrate_server(server: Path, summary: Summary, dry_run: bool) -> None:
+    schedule_metas: dict[str, list[dict]] = {}
+    legacy = [server / "schedule" / group for group in GROUPS]
+    for variant in sorted(p for p in server.iterdir() if p.is_dir() and p.name.isdigit()):
+        for group in GROUPS:
+            run_dir = variant / group
+            if not run_dir.is_dir():
+                continue
+            legacy.append(run_dir)
+            for sub, meta, stdout in convert_run(run_dir, group, summary):
+                folder = variant / f"{group}{tasks.SUBTASK_SEPARATOR}{sub}"
+                if (folder / "meta.json").exists():
+                    summary.skipped["subtask folder exists"] += 1
+                    continue
+                if not dry_run:
+                    folder.mkdir(exist_ok=True)
+                    (folder / "stdout").write_text(stdout, encoding="utf-8")
+                    (folder / "meta.json").write_text(dump_meta(meta), encoding="utf-8")
+                summary.subtask_folders += 1
+                schedule_metas.setdefault(f"{group}{tasks.SUBTASK_SEPARATOR}{sub}", []).append(meta)
+    for name, metas in sorted(schedule_metas.items()):
+        path = server / "schedule" / name / "meta.json"
+        if path.exists():
+            continue
+        if not dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(dump_meta(newest(metas)), encoding="utf-8")
+        summary.schedule_metas += 1
+    for folder in legacy:
+        if folder.exists():
+            if not dry_run:
+                shutil.rmtree(folder)
+            summary.removed += 1
+
+
+def convert_run(run_dir: Path, group: str, summary: Summary) -> list[tuple[str, dict, str]]:
+    """`[(sub, meta, stdout)]` of the models of one legacy run folder; empty (the reason counted) when it is not to
+    be migrated."""
+    try:
+        parent = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        summary.skipped["no readable meta.json"] += 1
+        return []
+    if parent.get("exit_code") != 0:
+        summary.skipped["failed run"] += 1
+        return []
+    if str(parent.get("task_hash")).startswith(RERUN_PREFIX):
+        summary.skipped["rerun requested"] += 1
+        return []
+    try:
+        stdout = (run_dir / "stdout").read_text(encoding="utf-8")
+    except OSError:
+        summary.skipped["no stdout"] += 1
+        return []
+    by_model, unparsable = split_rows(group, stdout)
+    if unparsable:
+        print(f"warning: {run_dir}: {unparsable} lines without a model dropped", file=sys.stderr)
+    converted = []
+    for model, rows in by_model.items():
+        key = tasks.subtask_for_model(group, model)
+        if key is None:
+            print(f"warning: {run_dir}: unknown {group} model {model!r}, skipped", file=sys.stderr)
+            summary.unknown_models[(group, model)] += len(rows)
+            continue
+        sub = key.split(tasks.SUBTASK_SEPARATOR, 1)[1]
+        meta = subtask_meta(parent, group, run_dir, rows)
+        converted.append((sub, meta, "".join(line for line, _ in rows)))
+    if not converted:
+        summary.skipped["no rows"] += 1
+    return converted
+
+
+def migrate(checkout: Path, dry_run: bool = False) -> Summary:
+    summary = Summary()
+    for server in sorted(checkout.glob("data/*/*")):
+        if not server.is_dir():
+            continue
+        before = (summary.subtask_folders, summary.removed)
+        migrate_server(server, summary, dry_run)
+        if (summary.subtask_folders, summary.removed) != before:
+            summary.servers += 1
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("checkout", type=Path, help="path to the sc-inspector-data checkout")
+    parser.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
+    args = parser.parse_args()
+    if not (args.checkout / "data").is_dir():
+        sys.exit(f"{args.checkout} has no data/ directory")
+    summary = migrate(args.checkout, args.dry_run)
+    print(("dry run, nothing written\n" if args.dry_run else "") + "\n".join(summary.lines()))
+
+
+if __name__ == "__main__":
+    main()

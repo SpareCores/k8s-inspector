@@ -1,0 +1,206 @@
+"""scripts/migrate_split_tasks.py against a tree of real sc-inspector-data files (stdout cut to two rows per model)."""
+
+import importlib.util
+import json
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from k8s_inspector import planner, tasks
+
+SCRIPT = Path(__file__).parents[1] / "scripts" / "migrate_split_tasks.py"
+spec = importlib.util.spec_from_file_location("migrate_split_tasks", SCRIPT)
+migrate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(migrate)
+
+FIXTURES = Path(__file__).parent / "fixtures" / "migrate"
+LLM = "data/alicloud/ecs.c4.2xlarge"
+LLM_FAILED = "data/alicloud/ecs.c1.large"
+VLLM = "data/alicloud/ecs.c4.3xlarge"
+VLLM_RERUN = "data/gcp/a2-highgpu-1g"
+NOW = datetime(2026, 12, 3)
+
+
+@pytest.fixture
+def checkout(tmp_path) -> Path:
+    shutil.copytree(FIXTURES, tmp_path, dirs_exist_ok=True)
+    return tmp_path
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def read_meta(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def test_llm_split_by_model(checkout):
+    migrate.migrate(checkout)
+
+    server = checkout / LLM
+    assert sorted(p.name for p in (server / "0").iterdir()) == [
+        "llm__gemma_2b",
+        "llm__llama_7b",
+        "llm__qwen_0_5b",
+        "llm__smollm_135m",
+        "lscpu",
+    ]
+    stdout = (server / "0" / "llm__gemma_2b" / "stdout").read_text()
+    rows = [json.loads(line) for line in stdout.splitlines()]
+    assert len(rows) == 2 and {r["model_filename"] for r in rows} == {"/models/gemma-2b.Q4_K_M.gguf"}
+
+    parent = read_meta(FIXTURES / LLM / "0" / "llm" / "meta.json")
+    meta = read_meta(server / "0" / "llm__gemma_2b" / "meta.json")
+    assert meta["task_hash"] == tasks.subtask_hash("llm", "gemma_2b")
+    times = sorted(r["test_time"].rstrip("Z") for r in rows)
+    assert (meta["start"], meta["end"]) == (times[0], times[-1])
+    assert meta["version"] == parent["version"] and meta["exit_code"] == 0
+    assert meta["outputs"] == ["stdout"] and meta["stdout_bytes"] == len(stdout.encode())
+    assert meta["migrated_from"] == {"task": "llm", "run_id": None, "task_hash": parent["task_hash"]}
+
+
+def test_meta_is_compact_json_without_newline(checkout):
+    migrate.migrate(checkout)
+
+    text = (checkout / LLM / "0" / "llm__gemma_2b" / "meta.json").read_text()
+    assert text == json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False)
+
+
+def test_vllm_split_by_model_id_with_stderr_times(checkout):
+    migrate.migrate(checkout)
+
+    server = checkout / VLLM / "0"
+    assert {p.name for p in server.iterdir()} == {"vllm__smol_135m", "vllm__qwen_0_5b"}
+    meta = read_meta(server / "vllm__qwen_0_5b" / "meta.json")
+    assert meta["task_hash"] == tasks.subtask_hash("vllm", "qwen_0_5b")
+    assert meta["start"] == "2026-06-17T23:56:47.666000"
+    assert meta["end"] == "2026-06-18T00:12:14.524000"
+    assert meta["migrated_from"]["task"] == "vllm"
+    rows = [json.loads(line) for line in (server / "vllm__qwen_0_5b" / "stdout").read_text().splitlines()]
+    assert {r["model_id"] for r in rows} == {"Qwen/Qwen2.5-0.5B-Instruct"}
+
+
+def test_vllm_times_fall_back_to_the_parents(checkout):
+    (checkout / VLLM / "0" / "vllm" / "stderr").unlink()
+
+    migrate.migrate(checkout)
+
+    parent = read_meta(FIXTURES / VLLM / "0" / "vllm" / "meta.json")
+    meta = read_meta(checkout / VLLM / "0" / "vllm__smol_135m" / "meta.json")
+    assert (meta["start"], meta["end"]) == (parent["start"], parent["end"])
+
+
+def test_schedule_metas_and_legacy_removal(checkout):
+    summary = migrate.migrate(checkout)
+
+    for server, group, subs in (
+        (LLM, "llm", ["gemma_2b", "llama_7b", "qwen_0_5b", "smollm_135m"]),
+        (VLLM, "vllm", ["qwen_0_5b", "smol_135m"]),
+    ):
+        schedule = checkout / server / "schedule"
+        assert sorted(p.name for p in schedule.iterdir() if p.name.startswith(group)) == [f"{group}__{s}" for s in subs]
+        for sub in subs:
+            assert (schedule / f"{group}__{sub}" / "meta.json").read_bytes() == (
+                checkout / server / "0" / f"{group}__{sub}" / "meta.json"
+            ).read_bytes()
+    # failed and rerun-requested runs leave nothing behind, but the other tasks stay
+    assert not [p for p in (checkout / LLM_FAILED).rglob("*") if p.is_file()]
+    assert not [p for p in (checkout / VLLM_RERUN).rglob("*") if p.is_file()]
+    assert (checkout / LLM / "schedule" / "lscpu" / "meta.json").exists()
+    assert (checkout / LLM / "0" / "lscpu" / "meta.json").exists()
+    assert not list(checkout.glob("data/*/*/*/llm")) + list(checkout.glob("data/*/*/*/vllm"))
+    assert not list(checkout.glob("data/*/*/schedule/llm")) + list(checkout.glob("data/*/*/schedule/vllm"))
+    assert (summary.subtask_folders, summary.schedule_metas, summary.removed) == (6, 6, 8)
+    assert summary.skipped == {"failed run": 1, "rerun requested": 1}
+
+
+def test_planner_considers_migrated_subtasks_done(checkout):
+    migrate.migrate(checkout)
+
+    llm = {t.name for t in tasks.all_tasks() if t.group == "llm"}
+    done = {"llm__gemma_2b", "llm__llama_7b", "llm__qwen_0_5b", "llm__smollm_135m"}
+    metas = {
+        p.parent.name: read_meta(p) for p in (checkout / LLM / "schedule").glob("*/meta.json") if p.parent.name in llm
+    }
+    assert set(metas) == done
+    for name, meta in metas.items():
+        assert planner.due_reason(tasks.get_task(name), meta, NOW) is None
+    # the planner's per-SKU selection: only the models without rows (and the other, unmigrated tasks) are due
+    server_tasks = [t for t in tasks.all_tasks() if t.group == "llm"]
+    due = planner._due_tasks("alicloud", "ecs.c4.2xlarge", server_tasks, {}, metas, (None, frozenset()), None, NOW)
+    assert set(due) == llm - done == {"llm__phi_4", "llm__llama_3_3_70b"}
+
+
+def test_rerun_is_a_noop(checkout):
+    migrate.migrate(checkout)
+    migrated = tree(checkout)
+
+    summary = migrate.migrate(checkout)
+
+    assert tree(checkout) == migrated
+    assert summary.lines()[:4] == [
+        "servers with llm or vllm data: 0",
+        "subtask folders written: 0",
+        "schedule metas written: 0",
+        "legacy folders removed: 0",
+    ]
+
+
+def test_migration_is_deterministic(checkout, tmp_path_factory):
+    other = tmp_path_factory.mktemp("other")
+    shutil.copytree(FIXTURES, other, dirs_exist_ok=True)
+
+    migrate.migrate(checkout)
+    migrate.migrate(other)
+
+    assert tree(checkout) == tree(other)
+
+
+def test_dry_run_writes_nothing_and_reports_the_same_counts(checkout, tmp_path_factory):
+    before = tree(checkout)
+    dry = migrate.migrate(checkout, dry_run=True)
+    assert tree(checkout) == before
+
+    real = migrate.migrate(checkout)
+    assert dry.lines() == real.lines()
+
+
+def test_unknown_model_is_warned_and_skipped(checkout, capsys):
+    stdout = checkout / LLM / "0" / "llm" / "stdout"
+    stdout.write_text(stdout.read_text().replace("gemma-2b.Q4_K_M.gguf", "mystery-1b.gguf"))
+
+    summary = migrate.migrate(checkout)
+
+    assert "unknown llm model 'mystery-1b.gguf'" in capsys.readouterr().err
+    assert summary.unknown_models == {("llm", "mystery-1b.gguf"): 2}
+    assert not (checkout / LLM / "0" / "llm__gemma_2b").exists()
+    assert (checkout / LLM / "0" / "llm__llama_7b" / "meta.json").exists()
+
+
+def test_existing_subtask_result_is_kept(checkout):
+    meta = checkout / LLM / "0" / "llm__gemma_2b" / "meta.json"
+    meta.parent.mkdir()
+    meta.write_text('{"new":"result"}')
+
+    migrate.migrate(checkout)
+
+    assert meta.read_text() == '{"new":"result"}'
+
+
+def test_newest_variant_gives_the_schedule_meta(checkout):
+    server = checkout / LLM
+    shutil.copytree(server / "0" / "llm", server / "1" / "llm")
+    later = read_meta(server / "1" / "llm" / "meta.json") | {
+        "start": "2026-05-01T10:00:00",
+        "end": "2026-05-01T11:00:00",
+    }
+    (server / "1" / "llm" / "meta.json").write_text(json.dumps(later, separators=(",", ":")))
+
+    migrate.migrate(checkout)
+
+    schedule = read_meta(server / "schedule" / "llm__gemma_2b" / "meta.json")
+    assert schedule == read_meta(server / "1" / "llm__gemma_2b" / "meta.json")
+    assert schedule["migrated_from"]["task"] == "llm"
