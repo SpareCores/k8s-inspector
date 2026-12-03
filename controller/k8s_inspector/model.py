@@ -6,7 +6,7 @@ owns the format (`crd.py` for BenchmarkRun, `pods.py` for Pods, `storage.py` for
 Conventions:
 - Times are timezone-aware UTC `datetime`s (the publisher writes naive UTC to meta.json, see output-contract.md).
 - "key" of a container/task output prefix is the name used in `urls.json` and in object storage under
-  `tasks/<key>/`. It equals the task name, except for vLLM probes (`vllm-probe-<image>`).
+  `tasks/<key>/`. It equals the task name, except for setup runs (`<group>-setup-<image>`).
 - `object key` always means the full S3 key; `urls key` means `<key>/<file>` as in urls.json.
 """
 
@@ -204,7 +204,7 @@ class TaskDef:
 class StepContainer:
     """One container of a step Pod: a task, possibly a specific vLLM probe image or an adapted command."""
 
-    key: str  # output prefix and urls.json prefix: task name or `vllm-probe-<image>`
+    key: str  # output prefix and urls.json prefix: task name or `<group>-setup-<image>`
     task: TaskDef
     image: str  # full Pod image reference including digest
     command: str | None = None  # overrides task.command (vLLM probe, nvbandwidth -b ...)

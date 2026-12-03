@@ -503,9 +503,15 @@ class Runner(DbaasMixin):
         self._eligibility_checked: dict[str, datetime] = {}  # run -> when Keeper was last asked about its SKU
 
     def check_config(self) -> None:
-        """Fail fast when `K8SI_SC_RUN_IMAGE` is empty (anchor and flush Pods could not be created)."""
+        """Fail fast, before a run gets its node, when `K8SI_SC_RUN_IMAGE` is empty (anchor and flush Pods could not be
+        created) or the catalogue has tasks with artifacts but no digest for the fetcher service image (its Pod could
+        not be created, and the tasks would wait for models nobody downloads)."""
         if not self._cfg().env.sc_run_image:
             raise ValueError("K8SI_SC_RUN_IMAGE is empty: set it to the sc-run image reference")
+        if any(t.artifacts for t in tasks.all_tasks()) and tasks.get_service("fetcher").digest is None:
+            raise ValueError(
+                "the catalogue has no digest for the fetcher service image: run scripts/refresh_digests.py"
+            )
 
     # ----------------------------------------------------------------------- public API
 
@@ -1853,13 +1859,13 @@ class Runner(DbaasMixin):
             return self._attempt_lost(run, cfg, live, nd)  # the node goes away: no new step on it
         run = self._precheck(run, nd)
         run = self._group_results(run, nd)
+        run = self._ensure_fetcher(run, cfg, live, nd)
         step = self._plan(run, nd, _step_index(run.status.current_step) + 1)
         self._delete_step_pods(live, keep=self._retained_pod(live, step))
         if step is None:
             return self._to_releasing(run, cfg, live)
         if self._wait_for_disk(run, nd):
             return
-        self._ensure_fetcher(run, cfg, live, nd)
         self._start_step(run, cfg, live, nd, step)
 
     def _wait_for_disk(self, run: BenchmarkRun, nd: _Node) -> bool:
@@ -2096,6 +2102,7 @@ class Runner(DbaasMixin):
         return True
 
     def _watch_step(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node, draining: bool) -> None:
+        self._ensure_fetcher(run, cfg, live, nd)  # a fetcher that ended mid-step must not leave the task waiting
         step = steps.from_status(run.status.step)
         if step is None:
             log.error("run %s: the step in flight cannot be read back from the status", run.name)
@@ -2165,22 +2172,29 @@ class Runner(DbaasMixin):
                         "cannot delete the finished Pod %s, retrying on the next reconcile", name, exc_info=True
                     )
 
-    def _ensure_fetcher(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node) -> None:
-        """The fetcher service Pod of the attempt exists while a due task has artifacts: it is created with the first
-        step (so a big model downloads while the earlier tasks run), its FETCH_QUEUE holding every due artifact in
-        run order. A Pod that is gone is created again with what is still due."""
+    def _ensure_fetcher(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node) -> BenchmarkRun:
+        """The fetcher service Pod of the attempt exists while a due task has artifacts: it is created before the
+        first step is planned (so a big model downloads while the earlier tasks run), its FETCH_QUEUE holding every
+        due artifact in run order. A Pod that is gone is created again with what is still due; one that finished
+        (evicted, failed) is deleted and created on the next pass."""
         finished = self._finished(run)
         due = [t for t in self._selected(run) if t.artifacts and t.name not in finished]
+        if not due:
+            return run
         service = tasks.get_service("fetcher")
         name = pods.service_pod_name(run.name, run.status.attempt, service)
-        if due and name not in live:
-            self._create(
-                "pod",
-                pods.render_service(
-                    run, run.status.attempt, service, steps.fetch_queue(due), cfg,
-                    node_name=nd.facts.node_name, owner=self._anchor_owner(run, live),
-                ),
-            )  # fmt: skip
+        if name in live:
+            if pods.is_finished(live[name]):
+                log.warning("run %s: the fetcher Pod %s ended, recreating it", run.name, name)
+                self.kube.delete("pod", name)
+                self._enqueue_later(run.name, 5)
+            return run
+        pod = pods.render_service(
+            run, run.status.attempt, service, steps.fetch_queue(due), cfg,
+            node_name=nd.facts.node_name, owner=self._anchor_owner(run, live),
+        )  # fmt: skip
+        self._create("pod", pod)
+        return run
 
     def _fail_running(self, run: BenchmarkRun, nd: _Node | None, live: dict[str, dict], message: str) -> None:
         """The tasks `Running` cannot be tied to a step: delete every Pod but the anchor, then end them 256."""
@@ -2284,6 +2298,9 @@ class Runner(DbaasMixin):
             nd.facts.boot_time = next((o.btime for o in outcomes.values() if o.btime), nd.facts.boot_time)
         fallback_step = replace(retry, name=f"{step.name}-cpu") if retry else None
         run = self._record(run, nd, results, end_step=retry is None, next_step=fallback_step, fallback=True)
+        for c in step.containers:  # no sc-run message (pull timeout, admission refused, deadline): no release either
+            if c.task.artifacts and c.key not in retried and not outcomes[c.key].from_sc_run:
+                self._release_artifacts(run, nd, c.task)
         if is_probe:
             self._learn_probe_facts(run, nd)
             self._write_run_json(run, nd)

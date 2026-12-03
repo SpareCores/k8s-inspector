@@ -70,13 +70,19 @@ func (e *TimeoutError) Error() string {
 	return fmt.Sprintf("artifact %s: not ready after %ds", e.ID, e.Seconds)
 }
 
-// Register queues the artifacts of holder that have no queue entry yet.
+// Register queues the artifacts of holder that have no queue entry yet and takes back the holder's releases: a step
+// that runs again in the same attempt needs its artifacts again, and the fetcher counts a queued holder that has not
+// released as holding the artifact (it downloads an artifact that was deleted after the release).
 func Register(dir, holder string, specs []Spec) error {
 	queue := filepath.Join(dir, "queue")
 	if err := os.MkdirAll(queue, 0o755); err != nil {
 		return err
 	}
 	for _, spec := range specs {
+		release := filepath.Join(dir, fmt.Sprintf("%s--%s.release", spec.ID, holder))
+		if err := os.Remove(release); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		found, err := filepath.Glob(filepath.Join(queue, fmt.Sprintf("*-%s--%s.json", spec.ID, holder)))
 		if err != nil {
 			return err

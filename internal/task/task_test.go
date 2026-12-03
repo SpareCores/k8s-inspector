@@ -728,3 +728,32 @@ func TestFailedAndTimedOutArtifactsEndMinusFour(t *testing.T) {
 		t.Fatalf("result = %+v", m)
 	}
 }
+
+func TestInsufficientDiskIsASkipAndStartExcludesTheWait(t *testing.T) {
+	awaitPoll = 10 * time.Millisecond
+	cfg, _ := setup(t, "true")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m1", HF: "o/r"}}
+	os.WriteFile(filepath.Join(cfg.FetchDir, "m1.failed"), []byte(`{"id":"m1","error":"insufficient disk"}`), 0o644)
+	Run(cfg)
+	if m := termMsg(t, cfg); m.ExitCode != -2 || m.ErrorMsg != "skipped: insufficient disk" {
+		t.Fatalf("result = %+v", m)
+	}
+
+	cfg, _ = setup(t, "true")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m2", URL: "https://x/m2"}}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		os.WriteFile(filepath.Join(cfg.FetchDir, "m2.ready"), []byte(`{"id":"m2","bytes":1,"seconds":1}`), 0o644)
+	}()
+	began := time.Now().UTC()
+	Run(cfg)
+	m := termMsg(t, cfg)
+	start, err := time.Parse(timeLayout, m.Start)
+	if err != nil || start.Sub(began) < 250*time.Millisecond {
+		t.Fatalf("start %s is not after the wait (began %s, err %v)", m.Start, began, err)
+	}
+}

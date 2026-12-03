@@ -7,7 +7,7 @@ turn, the subtasks run in the first image whose setup succeeded, the GPU image i
 
 Pure functions, no I/O. They are stateless: all state is the finished outcomes of this run, which the
 runner keeps in `status.tasks` and re-reads from object storage after a restart. The setup keys of a group
-(`<group>-probe-<image>`, `tasks.setup_key`) are ordinary entries.
+(`<group>-setup-<image>`, `tasks.setup_key`) are ordinary entries.
 """
 
 import json
@@ -190,7 +190,7 @@ def next_step(
     `probe_step`), any order. `finished`: outcomes of this run by container key (includes the setup keys of this
     attempt). Picks the lowest priority; applies the adaptive rules:
     - a subtask of a group with a setup: the setup first (next untried image of its ladder, key
-      `<group>-probe-<image>`); after the first success the subtask in that image with the setup's variables
+      `<group>-setup-<image>`); after the first success the subtask in that image with the setup's variables
       (`plans[group].env`); none succeeded -> skipped, the runner records the failure; the vLLM GPU image is
       skipped when `facts.gpu_compute_cap` < (8, 0) or no GPU.
     - nvbandwidth: command with `-b <MiB>` derived from `facts.gpu_vram_mib`.

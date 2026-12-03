@@ -379,12 +379,12 @@ def test_gpu_step(run, cfg):
 
 def test_vllm_probe_key_container_name(run, cfg):
     t = task("vllm")
-    s = step(container(t, key="vllm-probe-benchmark-vllm-gpu", command="--probe-only"))
+    s = step(container(t, key="vllm-setup-benchmark-vllm-gpu", command="--probe-only"))
     pod = pods.render_step(run, 1, s, cfg, node_name="n", node_allocatable_memory_bytes=1, owner=OWNER)
     c = pod["spec"]["containers"][0]
-    assert c["name"] == "vllm-probe-benchmark-vllm-gpu"
+    assert c["name"] == "vllm-setup-benchmark-vllm-gpu"
     assert c["command"][-1] == "--probe-only"
-    assert c["command"][c["command"].index("--task") + 1] == "vllm-probe-benchmark-vllm-gpu"
+    assert c["command"][c["command"].index("--task") + 1] == "vllm-setup-benchmark-vllm-gpu"
 
 
 def test_flush_and_secret(run, cfg):
@@ -630,9 +630,9 @@ def test_anchor_deadline_counts_the_setup_once_per_ladder_image(cfg):
     one = pods.anchor_deadline_seconds([vllm], cfg)
     two = pods.anchor_deadline_seconds([vllm, tasks.get_task("vllm__qwen_0_5b")], cfg)
     setups = 3 * (15 * 60 + 60 + 18 * 60 + 600 + 300 + 2 * 900)  # 3 ladder images
-    subtask = lambda t: 15 * 60 + 60 + int(t.timeout.total_seconds()) + 600 + 300 + 2 * 3600 + 2 * 900  # noqa: E731
+    subtask = lambda t: 15 * 60 + 60 + int(t.timeout.total_seconds()) + 600 + 300 + 2 * 900  # noqa: E731
     probes = 300 + 15 * 60 + 60 + 600 + 300 + 2 * 900  # the probe step of the attempt, no parallel task: STEP_SLACK
-    assert one == probes + subtask(vllm) + setups + 3600
+    assert one == probes + subtask(vllm) + setups + 3600 + 2 * 3600  # the artifact wait, once
     assert two - one == subtask(tasks.get_task("vllm__qwen_0_5b"))
 
 

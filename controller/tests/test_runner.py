@@ -504,15 +504,8 @@ def test_precheck_marks_gpu_tasks_on_cpu_nodes_minus_three(h):
     assert h.task("membench").exit_code == 0
 
 
-CPU_SETUP = "vllm-probe-benchmark-vllm-cpu"
+CPU_SETUP = "vllm-setup-benchmark-vllm-cpu"
 SUBTASKS = {t.name for t in tasks.all_tasks() if t.group == "vllm"}
-
-
-@pytest.fixture(autouse=True)
-def fetcher_digest(monkeypatch):
-    """The catalogue has no digest for the fetcher image until the image exists."""
-    service = replace(tasks.get_service("fetcher"), digest="sha256:f")
-    monkeypatch.setattr(tasks, "get_service", lambda name: service)
 
 
 def created_pods(h) -> list[str]:
@@ -521,9 +514,9 @@ def created_pods(h) -> list[str]:
 
 def test_setup_failure_ends_every_subtask_with_the_setup_errors(h):
     h.cluster.node_labels = {"scarpenter.sparecores.com/accelerator-manufacturer": "nvidia"}
-    h.cluster.behaviour["vllm-probe-benchmark-vllm-gpu"] = [{"exit_code": 3}]
-    h.cluster.behaviour["vllm-probe-benchmark-vllm-cpu"] = [{"exit_code": 4}]
-    h.cluster.behaviour["vllm-probe-benchmark-vllm-cpu-avx2"] = [{"exit_code": 5}]
+    h.cluster.behaviour["vllm-setup-benchmark-vllm-gpu"] = [{"exit_code": 3}]
+    h.cluster.behaviour["vllm-setup-benchmark-vllm-cpu"] = [{"exit_code": 4}]
+    h.cluster.behaviour["vllm-setup-benchmark-vllm-cpu-avx2"] = [{"exit_code": 5}]
     h.start(["vllm"])
     h.storage.objects[object_key(h.run_key(), "gpu_facts", "stdout")] = b"16384, 8.0\n"
     run = h.drive()
@@ -531,7 +524,7 @@ def test_setup_failure_ends_every_subtask_with_the_setup_errors(h):
         task = h.task(name)
         assert task.exit_code == 1 and "setup benchmark-vllm-gpu: exit_code=3" in task.error_msg
         assert "benchmark-vllm-cpu-avx2: exit_code=5" in task.error_msg
-    assert {"vllm-probe-benchmark-vllm-gpu", "vllm-probe-benchmark-vllm-cpu"} <= set(h.storage.status)
+    assert {"vllm-setup-benchmark-vllm-gpu", "vllm-setup-benchmark-vllm-cpu"} <= set(h.storage.status)
     assert run.status.phase == RunPhase.PUBLISHING
     # nobody waits for their models: a release Pod per subtask writes the markers
     assert sum(p.startswith("release-vllm--") for p in created_pods(h)) == len(SUBTASKS)
@@ -548,8 +541,8 @@ def test_setup_runs_once_and_its_plan_gives_budget_and_skips(h):
 
     assert run.status.phase == RunPhase.PUBLISHING
     step_pods = [p for p in created_pods(h) if p[:2].isdigit()]
-    assert step_pods[:3] == ["01-probes", "02-vllm-probe-benchmark-vllm-cpu", "03-vllm--smol-135m"]
-    assert sum("probe-benchmark" in p for p in step_pods) == 1  # the setup ran once
+    assert step_pods[:3] == ["01-probes", "02-vllm-setup-benchmark-vllm-cpu", "03-vllm--smol-135m"]
+    assert sum("setup-benchmark" in p for p in step_pods) == 1  # the setup ran once
     assert created_pods(h).count("release-vllm--llama-70b") == 1  # the skipped subtask released its model
     codes = h.codes()
     assert codes["vllm__llama_70b"] == (-2, "skipped: model does not fit the memory")
@@ -594,7 +587,7 @@ def test_only_the_due_subtasks_run_and_the_fetcher_gets_only_their_artifacts(h):
     fetcher = h.kube.get("pod", f"{h.name}-a1-svc-fetcher")
     env = {e["name"]: e.get("value") for e in fetcher["spec"]["containers"][0]["env"]}
     queue = json.loads(env["FETCH_QUEUE"])
-    assert [(q["seq"], q["holder"], q["artifact"]["id"]) for q in queue] == [(1, "llm__phi_4", "phi_4")]
+    assert [(q["seq"], q["holder"], q["artifact"]["id"]) for q in queue] == [(1, "llm__phi_4", "llm_phi_4")]
     assert env["FETCH_ATTEMPT"] == f"{h.name}-a1"
     assert fetcher["metadata"]["labels"][pods.LABEL_ROLE] == PodRole.SERVICE
     h.drive()
@@ -1425,6 +1418,43 @@ def test_capacity_follows_the_spot_strategy(h):
     anchor = h.kube.get("pod", f"{h.name}-a1")
     terms = anchor["spec"]["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
     assert terms["nodeSelectorTerms"][0]["matchExpressions"][0]["values"] == ["on-demand"]
+
+
+def test_a_missing_fetcher_digest_fails_fast_before_any_node(monkeypatch):
+    h = Harness()
+    service = tasks._loaded()[1]["fetcher"]
+    monkeypatch.setattr(tasks, "get_service", lambda name: replace(service, digest=None))
+    with pytest.raises(ValueError, match="fetcher service image"):
+        h.runner.check_config()
+    h.start(["llm__phi_4"])
+    with pytest.raises(ValueError, match="fetcher service image"):
+        h.runner.reconcile(h.name)
+    assert h.pod_names() == []  # no anchor, no node
+
+
+def test_a_finished_fetcher_pod_is_deleted_and_created_again(h):
+    h.start(["llm__phi_4"])
+    h.drive(stop=in_step("02-llm--phi-4"))
+    name = f"{h.name}-a1-svc-fetcher"
+    h.kube.set_status("pod", name, {"phase": "Failed", "reason": "Evicted"})  # the step is still in flight
+    h.runner.reconcile(h.name)
+    assert name not in h.pod_names()
+    h.runner.reconcile(h.name)
+    assert name in h.pod_names(PodRole.SERVICE)
+
+
+def test_a_step_that_ends_without_an_sc_run_message_releases_its_artifacts(h):
+    h.cluster.behaviour["llm__smollm_135m"] = [{"start_error": True}]
+    h.start(["llm__smollm_135m"])
+    h.drive()
+    assert h.task("llm__smollm_135m").exit_code == 256
+    assert "release-llm--smollm-135m" in created_pods(h)
+
+
+def test_a_step_with_an_sc_run_message_does_not_need_a_release_pod(h):
+    h.start(["llm__smollm_135m"])
+    h.drive()
+    assert "release-llm--smollm-135m" not in created_pods(h)
 
 
 def test_empty_sc_run_image_fails_fast():
@@ -3749,7 +3779,7 @@ def test_a_new_attempt_runs_the_setup_again_and_keeps_finished_subtasks(h):
     ]
     assert [p for p in attempt2 if p[:2].isdigit()][:3] == [
         "01-probes",
-        "02-vllm-probe-benchmark-vllm-cpu",
+        "02-vllm-setup-benchmark-vllm-cpu",
         "03-vllm--qwen-0-5b",
     ]
     assert h.task("vllm__smol_135m").attempt == 1  # not run again

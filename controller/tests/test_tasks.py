@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -309,6 +310,21 @@ def test_catalogue_groups_cover_the_models_of_the_monolithic_images():
     assert tasks.get_setup("vllm").command == "--probe-only --plan-only" and tasks.get_setup("llm") is None
 
 
+def test_model_names_stop_at_the_next_flag():
+    task = replace(tasks.get_task("llm__phi_4"), command="--model-urls https://h/a/x.gguf --no-download --keep-models")
+    assert tasks.model_names(task) >= {"x.gguf"} and "--no-download" not in tasks.model_names(task)
+    task = replace(tasks.get_task("vllm__phi_4"), command="--models a/b c/d --probe-only")
+    assert {"a/b", "c/d"} <= tasks.model_names(task) and "--probe-only" not in tasks.model_names(task)
+
+
+def test_artifact_ids_are_unique_across_the_catalogue(tmp_path):
+    ids = [a.id for t in tasks.all_tasks() for a in t.artifacts]
+    assert len(ids) == len(set(ids)) == 12 and "llm_phi_4" in ids and "vllm_phi_4" in ids
+    clash = GROUP.replace("id: big", "id: small")
+    with pytest.raises(ValueError, match="two different artifacts"):
+        load_group(tmp_path, clash)
+
+
 def test_models_map_to_subtask_keys():
     assert tasks.subtask_for_model("llm", "gemma-2b.Q4_K_M.gguf") == "llm__gemma_2b"
     assert tasks.subtask_for_model("vllm", "meta-llama/Llama-3.1-8B-Instruct") == "vllm__llama_8b"
@@ -331,7 +347,7 @@ def test_select_tasks_expands_groups_and_keeper_uses_group_names():
 def test_setup_keys_and_fetcher_service():
     setup = tasks.get_setup("vllm")
     key = tasks.setup_key(setup, setup.images[0])
-    assert key == "vllm-probe-benchmark-vllm-gpu" and tasks.setup_of_key(key) is setup
+    assert key == "vllm-setup-benchmark-vllm-gpu" and tasks.setup_of_key(key) is setup
     assert tasks.setup_of_key("vllm__phi_4") is None and tasks.setup_of_key("lscpu") is None
     service = tasks.get_service("fetcher")
     assert service.image == "ghcr.io/sparecores/fetcher:main" and service.secrets == ("huggingface",)

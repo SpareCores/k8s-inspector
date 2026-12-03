@@ -33,6 +33,7 @@ const (
 	CodeHarnessError  = 256
 	CodeTimeout       = -6
 	CodeNeverFinished = -4
+	CodeSkipped       = -2
 )
 
 // awaitPoll is how often the artifact markers are looked at; a variable so tests can speed it up.
@@ -245,8 +246,11 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 		return res
 	}
 
-	if len(cfg.Artifacts) > 0 && !awaitArtifacts(stopCtx, cfg, &res) {
-		return res
+	if len(cfg.Artifacts) > 0 {
+		if !awaitArtifacts(stopCtx, cfg, &res) {
+			return res
+		}
+		res.Start = now() // start and end of the result are the task's own: the wait is in artifact_wait_s
 	}
 
 	// The child writes straight into the spool files: no pipes, so a background
@@ -338,6 +342,9 @@ func awaitArtifacts(stopCtx context.Context, cfg Config, res *Result) bool {
 		return true
 	case stopCtx.Err() != nil:
 		res.Cancelled, res.ExitCode, res.ErrorMsg = true, 128+int(syscall.SIGTERM), "cancelled"
+	case errors.As(err, &failed) && strings.HasPrefix(failed.Message, "insufficient disk"):
+		// deterministic: the node's disk cannot hold the artifact, a retry changes nothing
+		res.ExitCode, res.ErrorMsg = CodeSkipped, "skipped: insufficient disk"
 	case errors.As(err, &failed):
 		res.ExitCode, res.ErrorMsg = CodeNeverFinished, "ARTIFACT_FAILED: "+failed.Error()
 	case errors.As(err, &timeout):

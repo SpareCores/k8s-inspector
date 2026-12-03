@@ -23,7 +23,7 @@ dbaas-state/.pulumi/...                                  # Pulumi state of the D
 |---|---|
 | `<Y>/<m>/<d>` | the run's creation date (UTC), fixed for all attempts of the run |
 | `run_id` | `r<UTC yyyymmdd>t<hhmm>-<4 hex>`, lowercase `t`, for example `r20261120t0930-3f9c`; also the `timing/<run_id>/` directory in git and `TRACKER_EXTERNAL_RUN_ID` |
-| `<task>` | task name (a subtask as `<group>__<sub>`, for example `llm__gemma_2b`); setup runs as `<group>-probe-<image>`; a task repeated in a later attempt overwrites its keys |
+| `<task>` | task name (a subtask as `<group>__<sub>`, for example `llm__gemma_2b`); setup runs as `<group>-setup-<image>`; a task repeated in a later attempt overwrites its keys |
 | `run.json` | controller, see [run.json](#runjson) |
 | `status.json` | controller, after uploads are verified: the final `meta.json` content plus Kubernetes facts (Pod, reason, image digest, node) |
 | `K8SI_KEY_PREFIX` | optional, default empty: prepended to every key above (`<prefix>logs/inspect/…`), also when listing for `publish --rescan`; set it to run against a scratch prefix |

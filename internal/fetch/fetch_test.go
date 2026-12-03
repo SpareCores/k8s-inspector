@@ -58,3 +58,18 @@ func TestRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRegisterTakesBackTheHoldersRelease(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a--h.release"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "a--other.release"), nil, 0o644)
+	if err := Register(dir, "h", []Spec{{ID: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a--h.release")); !os.IsNotExist(err) {
+		t.Fatalf("own release stays: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a--other.release")); err != nil {
+		t.Fatalf("another holder's release must stay: %v", err)
+	}
+}

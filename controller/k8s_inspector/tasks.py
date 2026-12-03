@@ -17,6 +17,7 @@ existing hash is affected, so this is a free choice).
 """
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -235,20 +236,32 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def load_catalogue(path: Path = CATALOGUE_PATH) -> list[TaskDef]:
-    """Parse the YAML into TaskDefs, a group entry as its subtasks and setup (durations like `40m`/`26h`, `digest`
-    optional), validating names
-    (lowercase `[a-z0-9_]`), that every transform name is in `TRANSFORM_SOURCES` and that no YAML key is
-    duplicated."""
-    entries = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)["tasks"]  # noqa: S506 (SafeLoader subclass)
+def _load(path: Path) -> tuple[list[TaskDef], dict[str, ServiceDef]]:
+    doc = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506 (SafeLoader subclass)
     tasks = []
-    for entry in entries:
+    for entry in doc["tasks"]:
         tasks += _group_from_yaml(entry) if "subtasks" in entry else [_task_from_yaml(entry)]
     names = [task.name for task in tasks]
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
         raise ValueError(f"duplicate task names: {duplicates}")
-    return tasks
+    seen: dict[str, Artifact] = {}  # the fetcher keys everything by artifact id: one id, one file
+    for task in tasks:
+        for artifact in task.artifacts:
+            if seen.setdefault(artifact.id, artifact) != artifact:
+                raise ValueError(f"artifact id {artifact.id!r} of task {task.name} names two different artifacts")
+    services = {
+        e["name"]: ServiceDef(e["name"], e["image"], e.get("digest"), tuple(e.get("secrets", ())))
+        for e in doc.get("services", [])
+    }
+    return tasks, services
+
+
+def load_catalogue(path: Path = CATALOGUE_PATH) -> list[TaskDef]:
+    """Parse the YAML into TaskDefs, a group entry as its subtasks and setup (durations like `40m`/`26h`, `digest`
+    optional), validating names (lowercase `[a-z0-9_]`), that every transform name is in `TRANSFORM_SOURCES`, that no
+    YAML key is duplicated and that an artifact id names one artifact."""
+    return _load(path)[0]
 
 
 def run_order(task: TaskDef) -> tuple:
@@ -257,20 +270,19 @@ def run_order(task: TaskDef) -> tuple:
 
 
 @cache
+def _loaded() -> tuple[list[TaskDef], dict[str, ServiceDef]]:
+    return _load(CATALOGUE_PATH)
+
+
+@cache
 def _catalogue() -> tuple[TaskDef, ...]:
-    schedulable = (t for t in load_catalogue() if not t.setup)
+    schedulable = (t for t in _loaded()[0] if not t.setup)
     return tuple(sorted(schedulable, key=lambda task: (task.priority, not task.parallel, *run_order(task))))
 
 
 @cache
 def _setups() -> dict[str, TaskDef]:
-    return {t.group: t for t in load_catalogue() if t.setup}
-
-
-@cache
-def _services() -> dict[str, ServiceDef]:
-    entries = yaml.load(CATALOGUE_PATH.read_text(), Loader=_UniqueKeyLoader).get("services", [])  # noqa: S506
-    return {e["name"]: ServiceDef(e["name"], e["image"], e.get("digest"), tuple(e.get("secrets", ()))) for e in entries}
+    return {t.group: t for t in _loaded()[0] if t.setup}
 
 
 def all_tasks() -> list[TaskDef]:
@@ -307,19 +319,19 @@ def get_setup(group: str) -> TaskDef | None:
 def setup_key(setup: TaskDef, image: str) -> str:
     """Output prefix of the setup run in a ladder image (a group without a ladder: its one image)."""
     label = image.rsplit("/", 1)[-1].split("@", 1)[0].split(":", 1)[0]
-    return f"{setup.group}-probe-{label}"
+    return f"{setup.group}-setup-{label}"
 
 
 def setup_of_key(key: str) -> TaskDef | None:
     """The setup task whose run has the output prefix `key`, None for any other key."""
     for setup in _setups().values():
-        if key.startswith(f"{setup.group}-probe-"):
+        if key.startswith(f"{setup.group}-setup-"):
             return setup
     return None
 
 
 def get_service(name: str) -> ServiceDef:
-    return _services()[name]
+    return _loaded()[1][name]
 
 
 def artifact_specs(task: TaskDef) -> list[dict]:
@@ -335,7 +347,8 @@ def model_names(task: TaskDef) -> set[str]:
     words = shlex.split(task.command or "")
     for flag in ("--models", "--model-urls"):
         if flag in words:
-            names.update(os.path.basename(w) if w.startswith("http") else w for w in words[words.index(flag) + 1 :])
+            values = itertools.takewhile(lambda w: not w.startswith("--"), words[words.index(flag) + 1 :])
+            names.update(os.path.basename(w) if w.startswith("http") else w for w in values)
     return names
 
 

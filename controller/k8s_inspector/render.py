@@ -102,7 +102,7 @@ class RenderInput:
 
     run: RunKey
     task: TaskDef
-    key: str  # output prefix (task name, or vllm-probe-<image>)
+    key: str  # output prefix (task name, or <group>-setup-<image>)
     status: dict  # status.json: the final meta.json content plus Kubernetes facts
     stdout: bytes = b""
     stderr: bytes = b""

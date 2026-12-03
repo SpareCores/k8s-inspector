@@ -82,7 +82,7 @@ def test_nvbandwidth_buffer(vram, buffer):
 
 SETUP = tasks.get_setup("vllm")
 SMOL, QWEN = tasks.get_task("vllm__smol_135m"), tasks.get_task("vllm__qwen_0_5b")
-PROBE_GPU, PROBE_CPU, PROBE_AVX2 = (f"vllm-probe-benchmark-vllm-{n}" for n in ("gpu", "cpu", "cpu-avx2"))
+PROBE_GPU, PROBE_CPU, PROBE_AVX2 = (f"vllm-setup-benchmark-vllm-{n}" for n in ("gpu", "cpu", "cpu-avx2"))
 
 
 def test_vllm_setup_ladder_on_gpu_node():
@@ -172,8 +172,8 @@ def test_fetch_queue_lists_artifacts_in_run_order():
         (2, "llm__gemma_2b"),
         (3, "vllm__smol_135m"),
     ]
-    assert queue[0]["artifact"]["id"] == "smollm_135m" and queue[0]["artifact"]["url"].endswith(".gguf")
-    assert queue[2]["artifact"] == {"id": "smol_135m", "hf": "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    assert queue[0]["artifact"]["id"] == "llm_smollm_135m" and queue[0]["artifact"]["url"].endswith(".gguf")
+    assert queue[2]["artifact"] == {"id": "vllm_smol_135m", "hf": "HuggingFaceTB/SmolLM2-135M-Instruct"}
 
 
 def test_retry_without_gpu():

@@ -49,7 +49,7 @@ of another group or image, and at the end of the group (its last subtask done or
 ## Services
 
 The fetcher service Pod ([tasks](../reference/tasks.md#artifacts-and-the-fetcher-service)) is created on the anchor's node
-when the first step of an attempt is started and a due subtask has artifacts, and deleted when the run moves to Releasing
+before the first step of an attempt is planned, when a due subtask has artifacts, and deleted when the run moves to Releasing
 (before a `holdAfter` hold). It downloads the model files of the attempt's subtasks at idle CPU and disk priority while the
 earlier tasks run, and deletes a model when every subtask that needs it has released it. A service is no step: it is not
 `Running` in `status.tasks`, is left alone by the step Pod cleanup and holds the anchor's node like the anchor does. After

@@ -306,19 +306,21 @@ def anchor_deadline_seconds(
 ) -> int:
     """The anchor's `activeDeadlineSeconds`: the budgets of the probe step and of every serial task (one setup
     step per ladder image of each group besides), two flush Pods for each of them, `hold_after` and 1 h
-    (objects.md). `selected` holds the due subtasks. A DBaaS run
+    (objects.md), and `ARTIFACT_WAIT` once when a task has artifacts. `selected` holds the due subtasks. A DBaaS run
     (`database`) has no probe step; the anchor also waits for the database to be created and bootstrapped."""
     budgets = (
         [] if database else [_step_budget(max((t.timeout for t in selected if t.parallel), default=STEP_SLACK), cfg)]
     )
     for task in selected:
         if not task.parallel:
-            budgets.append(_step_budget(task.timeout, cfg, artifacts=bool(task.artifacts)))
+            budgets.append(_step_budget(task.timeout, cfg))
     for group in dict.fromkeys(t.group for t in selected if t.group):
         if setup := get_setup(group):
             budgets += [_step_budget(setup.timeout, cfg)] * max(1, len(setup.images))
     flushes = timedelta(seconds=FLUSH_DEADLINE_SECONDS * FLUSH_STEPS)
     wait = timedelta(minutes=cfg.settings.dbaas.create_minutes, seconds=BOOTSTRAP_SECONDS) if database else timedelta(0)
+    if any(t.artifacts for t in selected):  # the downloads overlap the benchmarks: one wait per attempt
+        wait += ARTIFACT_WAIT
     total = sum((b + flushes for b in budgets), hold_after + ANCHOR_EXTRA + wait)
     return int(total.total_seconds())
 
@@ -339,7 +341,9 @@ def _env(container: StepContainer, run_id: str, *, gpu_runtime: bool) -> list[di
         add("TRACKER_QUIET", "false")
         add("TRACKER_OUTPUT", f"{HEARTBEAT_ROOT}/{run_id}/{container.key}/resource_tracker.jsonl")
     secrets = list(task.secrets)
-    if task.models_cache and "huggingface" not in secrets:  # llm and vllm download models from the Hub
+    if (
+        task.models_cache and "huggingface" not in secrets
+    ):  # llm and vllm read the Hub (vllm: model metadata; the models themselves come from the fetcher)
         secrets.append("huggingface")
     for key in secrets:
         name = SECRET_ENV[key]
