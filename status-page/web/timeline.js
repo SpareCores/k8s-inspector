@@ -9,6 +9,9 @@
   const WIDE_LABEL_PX = 170;
   const MIN_SPAN = 600, MAX_SPAN = 7 * 86400, DEFAULT_SPAN = 6 * 3600; // seconds
   const REDRAW_MS = 10_000;
+  const MAX_CANVAS_PX = 16_000_000; // device pixels of one canvas (iOS Safari refuses more)
+  const NOT_LAUNCHED = ["waiting", "starting"]; // states of a run that has no server yet, so no region
+  const NOT_LAUNCHED_LABEL = "not launched yet";
   const STATE_LABEL = {
     Completed: "completed", SpotInterrupted: "spot interrupted", NodeLost: "node lost", ProvisioningFailed: "provisioning failed",
     LaunchFailed: "launch failed", SpotUnavailable: "spot unavailable", SpotRejected: "spot rejected", Cancelled: "cancelled",
@@ -20,7 +23,7 @@
   let rows = [], hits = [];
   let span = DEFAULT_SPAN, viewEnd = 0, follow = true;
   const collapsed = new Set();
-  let started = false, palette = null;
+  let started = false, palette = null, frame = 0, lastDraw = 0;
 
   const nowS = () => Date.now() / 1000;
   const live = b => b.end === null;
@@ -44,7 +47,7 @@
     for (const r of timeline.servers) {
       if (!Array.isArray(r) || r.length !== 9) continue;
       const [vendor, region, zone, sku, cap, start, startup, end, state] = r;
-      const text = [vendor, region, sku, state].every(v => typeof v === "string");
+      const text = [vendor, sku, state].every(v => typeof v === "string") && (typeof region === "string" || (region === null && NOT_LAUNCHED.includes(state)));
       const time = v => typeof v === "number" && Number.isFinite(v);
       if (!text || !Object.hasOwn(STATE_LABEL, state) || !time(start) || !(startup === null || time(startup)) || !(end === null || time(end))) continue;
       out.push({ vendor, region, zone: typeof zone === "string" ? zone : null, sku, cap, start, startup, end, state });
@@ -74,7 +77,8 @@
       rows.push({ type: "vendor", vendor, y, h: VENDOR_ROW, live: all.filter(live).length });
       y += VENDOR_ROW;
       if (collapsed.has(vendor)) continue;
-      for (const [region, list] of [...regions.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const byName = ([a], [b]) => (a === null) - (b === null) || String(a).localeCompare(String(b)); // "not launched yet" last
+      for (const [region, list] of [...regions.entries()].sort(byName)) {
         const lanes = []; // the end of the last box of each lane
         for (const b of list.sort((p, q) => p.start - q.start)) {
           let lane = lanes.findIndex(end => end <= b.start - 60);
@@ -91,21 +95,33 @@
   }
 
   // ---------- drawing
+  // Resizing a canvas clears it and is slow, so it is done only when the size changed; else the canvas is just cleared.
   function setupCanvas(canvas, cssHeight) {
-    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth;
-    canvas.style.height = `${cssHeight}px`;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(cssHeight * dpr);
+    const w = canvas.clientWidth;
+    const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PX / Math.max(1, w * cssHeight)));
+    const pw = Math.round(w * dpr), ph = Math.round(cssHeight * dpr);
     const ctx = canvas.getContext("2d");
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.style.height = `${cssHeight}px`;
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return [ctx, w];
+  }
+
+  // All redraws go through here: any number of requests in one frame draw once.
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
   }
 
   function ticks(t0, t1, px) {
     const steps = [300, 900, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400];
     const step = steps.find(s => (s / (t1 - t0)) * px >= 90) ?? 7 * 86400;
-    const out = [];
-    for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) out.push([t, step]);
+    const out = [], offset = -new Date(t0 * 1000).getTimezoneOffset() * 60; // ticks on local hours and local midnights
+    for (let t = Math.ceil((t0 + offset) / step) * step - offset; t <= t1; t += step) out.push([t, step]);
     return out;
   }
 
@@ -124,7 +140,9 @@
   function draw() {
     if (!started) return;
     const col = colors(), now = nowS();
-    if (follow) viewEnd = now + span * 0.05;
+    if (follow) viewEnd += now - lastDraw; // the view moves with time
+    lastDraw = now;
+    clampView();
     const height = layout();
     const [ctx, w] = setupCanvas($("tl-chart"), Math.max(height, 60));
     const [actx] = setupCanvas($("tl-axis"), 28);
@@ -133,11 +151,15 @@
     const nowX = x(now);
     hits = [];
 
-    actx.font = "12px Inter, system-ui, sans-serif"; actx.fillStyle = col.muted; actx.textBaseline = "middle";
+    actx.textBaseline = "middle";
+    actx.font = "600 12px Inter, system-ui, sans-serif";
+    const nowW = actx.measureText("now").width, nowLeft = nowX - nowW - 4; // the "now" label sits left of its line
+    actx.font = "12px Inter, system-ui, sans-serif"; actx.fillStyle = col.muted;
     for (const [t, step] of ticks(t0, viewEnd, plotW)) {
-      const px = x(t);
+      const px = x(t), text = fmtTick(t, step), tx = px + 4;
       ctx.fillStyle = col.line; ctx.fillRect(px, 0, 1, height);
-      if (px > L && Math.abs(px - nowX) > 48) actx.fillText(fmtTick(t, step), px + 4, 14); // clear of the "now" label
+      const overlapsNow = nowX > L && tx < nowX + 4 && tx + actx.measureText(text).width > nowLeft - 4;
+      if (px > L && !overlapsNow) { actx.fillStyle = col.muted; actx.fillText(text, tx, 14); }
     }
 
     if (!rows.length) {
@@ -153,17 +175,18 @@
       ctx.save(); ctx.beginPath(); ctx.rect(L, row.y, plotW, row.h); ctx.clip();
       for (const b of row.boxes) drawBox(ctx, b, row, x, now, L, plotW, col);
       ctx.restore();
-      ctx.fillStyle = col.muted; ctx.font = "12px 'Roboto Mono', ui-monospace, monospace"; ctx.textBaseline = "top";
+      const region = row.region ?? NOT_LAUNCHED_LABEL;
+      ctx.font = "12px 'Roboto Mono', ui-monospace, monospace"; ctx.textBaseline = "top";
       if (L) { // a solid column, so boxes scroll under the name
         ctx.fillStyle = col.bg; ctx.fillRect(0, row.y, L - 1, row.h - 1);
         ctx.fillStyle = col.muted;
-        ctx.fillText(ellipsis(ctx, row.region, L - 16), 12, row.y + REGION_PAD + 1);
-      } else ctx.fillText(ellipsis(ctx, row.region, w - 16), 8, row.y + REGION_PAD);
+        ctx.fillText(ellipsis(ctx, region, L - 16), 12, row.y + REGION_PAD + 1);
+      } else { ctx.fillStyle = col.muted; ctx.fillText(ellipsis(ctx, region, w - 16), 8, row.y + REGION_PAD); }
     }
 
     if (nowX > L && nowX < w) {
       ctx.fillStyle = col["spot"]; ctx.globalAlpha = 0.8; ctx.fillRect(nowX, 0, 1.5, height); ctx.globalAlpha = 1;
-      actx.fillStyle = col["spot"]; actx.font = "600 12px Inter, system-ui, sans-serif"; actx.fillText("now", nowX - 30, 14);
+      actx.fillStyle = col["spot"]; actx.font = "600 12px Inter, system-ui, sans-serif"; actx.fillText("now", nowLeft, 14);
     }
   }
 
@@ -202,7 +225,7 @@
       ctx.fillStyle = b.state === "waiting" ? col.wait : b.state === "starting" ? col.muted : col.box;
       ctx.fillText(ellipsis(ctx, b.sku, room), tx, y + LANE / 2 + 1);
     }
-    hits.push({ y0: y, y1: y + LANE, x0, x1, box: b });
+    hits.push({ y0: y, y1: y + LANE, x0: Math.max(x0, L), x1, box: b }); // never in the label column
   }
 
   // ---------- tooltip
@@ -220,14 +243,14 @@
     const title = document.createElement("b");
     title.textContent = b.sku;
     add("cloud", names.get(b.vendor) || b.vendor);
-    add("region", b.zone ? `${b.region} / ${b.zone}` : b.region);
-    add("capacity", b.cap || "unknown");
+    add("region", b.region === null ? NOT_LAUNCHED_LABEL : b.zone ? `${b.region} / ${b.zone}` : b.region);
+    if (b.region !== null) add("capacity", b.cap || "unknown");
     add("state", STATE_LABEL[b.state]);
     add("started", when(b.start));
     if (b.startup !== null) add("start-up took", dur(b.startup - b.start));
     if (b.state === "running") add("up for", dur(nowS() - b.start));
     else if (!["waiting", "starting"].includes(b.state)) add("ran for", dur(b.end - b.start));
-    else add("waiting for", dur(nowS() - b.start));
+    else add(b.state === "waiting" ? "waiting for" : "starting for", dur(nowS() - b.start));
     tip.replaceChildren(title, ...lines);
     tip.hidden = false;
     const frame = tip.parentElement.getBoundingClientRect();
@@ -253,17 +276,22 @@
     viewEnd = Math.min(Math.max(viewEnd, now - windowDays * 86400 + span * 0.1), now + span * 0.05);
   }
 
+  function followNow() { // the present at the right edge, and the view moving with it
+    viewEnd = nowS() + span * 0.05;
+    lastDraw = nowS();
+    setFollow(true);
+  }
+
   function setFollow(on) {
     follow = on;
     $("tl-now").classList.toggle("on", on);
     $("tl-now").setAttribute("aria-pressed", String(on));
   }
 
-  function moved(newEnd) {
+  function pan(newEnd) { // any pan stops following
     viewEnd = newEnd;
-    clampView();
-    setFollow(viewEnd >= nowS());
-    draw();
+    setFollow(false);
+    schedule();
   }
 
   function markRange() {
@@ -276,7 +304,10 @@
     const anchor = viewEnd - span + frac * span;
     span = Math.min(Math.max(span * factor, MIN_SPAN), MAX_SPAN);
     markRange();
-    moved(anchor + (1 - frac) * span);
+    viewEnd = anchor + (1 - frac) * span;
+    clampView();
+    setFollow(follow && viewEnd >= nowS()); // following goes on while the present stays in view
+    schedule();
   }
 
   const pointers = new Map();
@@ -288,9 +319,10 @@
     for (const canvas of [chart, $("tl-axis")]) {
       canvas.addEventListener("wheel", ev => {
         if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); zoomAt(Math.exp(ev.deltaY * 0.01), ev.clientX); }
-        else if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) { ev.preventDefault(); moved(viewEnd + (ev.deltaX / plotPx()) * span); }
+        else if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) { ev.preventDefault(); pan(viewEnd + (ev.deltaX / plotPx()) * span); }
       }, { passive: false });
       canvas.addEventListener("pointerdown", ev => {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
         pointers.set(ev.pointerId, ev.clientX); dragged = false;
         if (pointers.size === 1) dragStart = { x: ev.clientX, end: viewEnd };
         if (pointers.size === 2) {
@@ -309,7 +341,7 @@
         } else if (dragStart) {
           const dx = ev.clientX - dragStart.x;
           if (Math.abs(dx) > 4) { dragged = true; document.body.classList.add("tl-dragging"); tip.hidden = true; }
-          moved(dragStart.end - (dx / plotPx()) * span);
+          pan(dragStart.end - (dx / plotPx()) * span);
         }
       } else if (ev.pointerType === "mouse" && ev.target === chart) {
         const h = hitAt(ev);
@@ -319,6 +351,7 @@
     const release = ev => {
       pointers.delete(ev.pointerId);
       if (pointers.size < 2) pinchStart = null;
+      if (pointers.size === 1) dragStart = { x: [...pointers.values()][0], end: viewEnd }; // the finger left continues as a drag
       if (pointers.size === 0) { dragStart = null; document.body.classList.remove("tl-dragging"); }
     };
     window.addEventListener("pointerup", release);
@@ -329,18 +362,18 @@
       const h = hitAt(ev);
       if (h && h.vendor) {
         if (!collapsed.delete(h.vendor)) collapsed.add(h.vendor);
-        tip.hidden = true; draw();
+        tip.hidden = true; schedule();
       } else if (h && h.box) showTip(h.box, ev.clientX, ev.clientY);
       else tip.hidden = true;
     });
     $("tl-scroll").addEventListener("scroll", () => { tip.hidden = true; });
     for (const b of document.querySelectorAll("[data-range]")) {
-      b.addEventListener("click", () => { span = Number(b.dataset.range); setFollow(true); markRange(); draw(); });
+      b.addEventListener("click", () => { span = Number(b.dataset.range); followNow(); markRange(); schedule(); });
     }
-    $("tl-now").addEventListener("click", () => { setFollow(true); draw(); });
-    window.addEventListener("resize", draw);
-    if (document.fonts) document.fonts.ready.then(draw); // the canvas text uses the page fonts
-    setInterval(() => { if (follow) draw(); }, REDRAW_MS); // keeps the live edges moving between data refreshes
+    $("tl-now").addEventListener("click", () => { followNow(); schedule(); });
+    window.addEventListener("resize", schedule);
+    if (document.fonts) document.fonts.ready.then(schedule); // the canvas text uses the page fonts
+    setInterval(() => { if (follow) schedule(); }, REDRAW_MS); // keeps the live edges moving between data refreshes
   }
 
   // Called by app.js on every refresh. A document without a timeline (an older collector) hides the section.
@@ -352,13 +385,13 @@
     windowDays = Number.isInteger(timeline.days) && timeline.days > 0 ? Math.min(timeline.days, 30) : 7;
     if (!started) {
       started = true;
-      viewEnd = nowS() + span * 0.05;
+      followNow();
       markRange();
       bindView();
     }
     const up = servers.filter(b => b.state === "running").length;
     $("tl-meta").textContent = `${servers.length} servers in the last ${windowDays} days, ${up} up now. Times are in your local time zone.`;
-    draw();
+    schedule();
   }
 
   window.renderTimeline = renderTimeline;
