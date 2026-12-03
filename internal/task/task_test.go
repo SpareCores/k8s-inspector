@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sparecores/k8s-inspector/internal/fetch"
 	"github.com/sparecores/k8s-inspector/internal/s3fake"
 )
 
@@ -678,5 +679,81 @@ func TestTailerRestartsAfterTruncation(t *testing.T) {
 	tl.drain()
 	if want := "long first content\nnew\n"; out.String() != want {
 		t.Fatalf("mirrored %q, want %q", out.String(), want)
+	}
+}
+
+func TestArtifactsAreAwaitedRecordedAndReleased(t *testing.T) {
+	cfg, _ := setup(t, "sh", "-c", "echo ok")
+	cfg.FetchDir = filepath.Join(t.TempDir(), ".fetch")
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m1", URL: "https://x/m1.gguf"}}
+	awaitPoll = 10 * time.Millisecond
+	if err := os.MkdirAll(cfg.FetchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		os.WriteFile(filepath.Join(cfg.FetchDir, "m1.ready"), []byte(`{"id":"m1","bytes":10485760,"seconds":2,"mb_s":5}`), 0o644)
+	}()
+	if code := Run(cfg); code != 0 {
+		t.Fatalf("sc-run exit = %d", code)
+	}
+	m := termMsg(t, cfg)
+	if m.ExitCode != 0 || m.ArtifactWaitS == nil || *m.ArtifactWaitS < 0.05 || m.ArtifactMBs == nil || *m.ArtifactMBs != 5 {
+		t.Fatalf("result = %+v", m)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.FetchDir, "m1--t1.release")); err != nil {
+		t.Fatalf("no release marker: %v", err)
+	}
+}
+
+func TestFailedAndTimedOutArtifactsEndMinusFour(t *testing.T) {
+	awaitPoll = 10 * time.Millisecond
+	cfg, _ := setup(t, "sh", "-c", "echo never")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m1", HF: "o/r"}}
+	os.WriteFile(filepath.Join(cfg.FetchDir, "m1.failed"), []byte(`{"id":"m1","error":"404"}`), 0o644)
+	Run(cfg)
+	if m := termMsg(t, cfg); m.ExitCode != -4 || !strings.HasPrefix(m.ErrorMsg, "ARTIFACT_FAILED: ") {
+		t.Fatalf("result = %+v", m)
+	}
+
+	cfg, _ = setup(t, "true")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 100 * time.Millisecond
+	cfg.Artifacts = []fetch.Spec{{ID: "m2", URL: "https://x/m2"}}
+	Run(cfg)
+	if m := termMsg(t, cfg); m.ExitCode != -4 || !strings.HasPrefix(m.ErrorMsg, "ARTIFACT_TIMEOUT: ") {
+		t.Fatalf("result = %+v", m)
+	}
+}
+
+func TestInsufficientDiskIsASkipAndStartExcludesTheWait(t *testing.T) {
+	awaitPoll = 10 * time.Millisecond
+	cfg, _ := setup(t, "true")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m1", HF: "o/r"}}
+	os.WriteFile(filepath.Join(cfg.FetchDir, "m1.failed"), []byte(`{"id":"m1","error":"insufficient disk"}`), 0o644)
+	Run(cfg)
+	if m := termMsg(t, cfg); m.ExitCode != -2 || m.ErrorMsg != "skipped: insufficient disk" {
+		t.Fatalf("result = %+v", m)
+	}
+
+	cfg, _ = setup(t, "true")
+	cfg.FetchDir = t.TempDir()
+	cfg.ArtifactTimeout = 10 * time.Second
+	cfg.Artifacts = []fetch.Spec{{ID: "m2", URL: "https://x/m2"}}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		os.WriteFile(filepath.Join(cfg.FetchDir, "m2.ready"), []byte(`{"id":"m2","bytes":1,"seconds":1}`), 0o644)
+	}()
+	began := time.Now().UTC()
+	Run(cfg)
+	m := termMsg(t, cfg)
+	start, err := time.Parse(timeLayout, m.Start)
+	if err != nil || start.Sub(began) < 250*time.Millisecond {
+		t.Fatalf("start %s is not after the wait (began %s, err %v)", m.Start, began, err)
 	}
 }

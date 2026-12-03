@@ -54,8 +54,15 @@ vendor, region, Flatcar version and branch; it is not planned.
   (a container start error, `sc-run` failing itself with exit `256`, or an image pull timeout), only the
   containers that did not start are recreated once without the runtime class, except when a failed container's task needs the GPU or is the vLLM GPU
   image (the ladder moves on to the CPU images). A non-zero exit of a task that ran is final, as today.
-- **GPU facts.** A `gpu_facts` container in the probe step reports VRAM and compute capability; they drive the vLLM
-  image ladder (skip the GPU image below compute capability 8.0) and the nvbandwidth buffer size (512 MiB, 256 MiB
+- **GPU facts.** A `gpu_facts` container in the probe step reports VRAM and compute capability; they drive the image ladder of a
+  group's setup (vLLM) (skip the GPU image below compute capability 8.0) and the nvbandwidth buffer size (512 MiB, 256 MiB
   up to 2 GiB of VRAM or when the VRAM is unknown).
 - **Precheck.** A GPU task planned on a node without an NVIDIA accelerator label or lshw entry ends as `-3`.
-- vLLM gets `/dev/shm` of 4 GiB; llm and vllm share a per-node model cache (hostPath).
+- vLLM gets `/dev/shm` of 4 GiB; llm and vllm share a per-node model cache (hostPath), which the
+  [fetcher service](../reference/tasks.md#artifacts-and-the-fetcher-service) fills.
+- **Image ladder.** A group with a `setup` and a ladder of `images` (vllm) runs the setup in the images in order (GPU
+  image only on an NVIDIA node with compute capability 8.0 or higher, none or unknown capability: tried; AVX2 image not on
+  arm64). The first image whose setup (`--probe-only --plan-only`) succeeds runs every subtask of the attempt; if none
+  does, every due subtask ends `1` with the setup errors. The verdict is the attempt's: a new attempt on a new node runs
+  the setup again. The setup's plan gives the subtasks a fixed budget and lists the models that do not fit the node
+  ([task groups](../reference/tasks.md#task-groups)).

@@ -147,10 +147,11 @@ spec:
   with a `Pod was rejected: ...` message and no containers, recorded `-4` with the message ([exit codes](exit-codes.md#exit-codes)).
 - Step deadline = image pull (`deadlines.imagePullMinutes`, 15 m) + version 1 m + the longest container timeout +
   upload 10 m + slack 5 m. The anchor deadline is the sum of the step deadlines (the probe step, every serial task,
-  one more probe step per vLLM image) plus two flush Pods (15 m each) per step, `holdAfter` and 1 h.
+  one more setup step per ladder image of each group with a setup, an artifact wait of 2 h per task with artifacts) plus two flush Pods (15 m each) per step, `holdAfter` and 1 h.
 - `--version-cmd` is `entrypoint` + the catalogue's `version_command`, shell-quoted: `sc-run` runs it with `sh -c`,
   while the catalogue value is, as `command`, arguments of the image (`--version`).
-- The vLLM probe containers carry their own 18 min timeout (`--probe-only` waits for the server).
+- The setup containers of a group (vLLM: `--probe-only --plan-only`) carry their own 18 min timeout (the probe waits for the server).
+- A `service` Pod (the fetcher) and the release Pods of skipped subtasks are described in [tasks](tasks.md#services); they carry the `inspector.sparecores.com/role: service` label.
 - The probe step is one Pod with one container per probe task, each wrapped by `sc-run`.
 - The `flush` step uses the `sc-run` image with `args: [flush, --spool, …, --urls, …]` and the same mounts.
 - Secret `<run name>-urls` (owner: the BenchmarkRun): `urls.json`, re-signed hourly ([schema](#url-file)).

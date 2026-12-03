@@ -41,7 +41,10 @@ Decisions:
   waited for. Other `-4` reasons, and a `CANCELLED` of a SIGTERM in a run that was not cancelled,
   go to `schedule/<task>/meta.json` only (render.py), never over a good result.
 - A task whose rendering keeps failing is published without parser output after `MAX_RENDER_FAILURES` cycles.
-- vLLM probe keys (`vllm-probe-<image>`) are not tasks of the data tree: they are marked published unrendered.
+- Keys that are no task of the catalogue (the `llm` and `vllm` of before the split) are logged and marked published
+  unrendered: their results are not published.
+- Setup keys of a group (`<group>-setup-<image>`, `tasks.setup_key`) are not tasks of the data tree: marked
+  published unrendered.
 - Timing files come from `run.json`: the latest attempt that has an lscpu result (`attempts[]`: `api_start`,
   `api_end`, `machine_start`, `node_registered`, `node_ready`), else its `timing` object, completed with
   `inspector_start`/`inspector_end` = first task start / last task end. They go to the variant of that attempt.
@@ -110,7 +113,6 @@ RECORD_FILES = (  # sparse patterns of the backfill: the records, and one timing
     "/data/*/*/*/timing/*/inspector_start",
 )
 KNOWN_HOSTS = Path(__file__).parent / "github_known_hosts"  # GitHub's published SSH host keys
-VLLM_PROBE_PREFIX = "vllm-probe-"
 TIMING_NAMES = (
     "api_start",
     "api_end",
@@ -717,13 +719,19 @@ class Publisher:
     # ------------------------------------------------------------------ reading from object storage
 
     def _load(self, item: _Item, cache: dict[RunKey, tuple]) -> _Loaded | None:
-        if item.key.startswith(VLLM_PROBE_PREFIX):
+        if tasks.setup_of_key(item.key):
+            return _Loaded(item, None)
+        try:
+            task = self._get_task(item.key)
+        except KeyError:  # a task that left the catalogue (llm, vllm of before the split): nothing to render
+            log.warning(
+                "%s/%s: not a task of the catalogue, marked published without rendering", item.run.run_id, item.key
+            )
             return _Loaded(item, None)
         status = item.status or self._storage.read_json(item.run, item.key, "status.json")
         if status is None:
             log.warning("%s/%s: no status.json yet", item.run.run_id, item.key)
             return None
-        task = self._get_task(item.key)
         stdout = self._storage.read_bytes(storage_keys.object_key(item.run, item.key, "stdout")) or b""
         if item.database and stdout:  # the bootstrap's PostgreSQL settings belong into the published output
             document = self._storage.read_json(item.run, item.key, "postgres.json") or {}

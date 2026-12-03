@@ -91,6 +91,8 @@ ADDED_META_FIELDS = (
     "nodeclass_hash",
     "nice",
 )
+# Published only for a task that waited for artifacts (llm, vllm subtasks): seconds it waited, download MB/s.
+OPTIONAL_META_FIELDS = ("artifact_wait_s", "artifact_mb_s")
 _META_DEFAULTS = {"outputs": [], "start_retries": 0}
 
 
@@ -100,7 +102,7 @@ class RenderInput:
 
     run: RunKey
     task: TaskDef
-    key: str  # output prefix (task name, or vllm-probe-<image>)
+    key: str  # output prefix (task name, or <group>-setup-<image>)
     status: dict  # status.json: the final meta.json content plus Kubernetes facts
     stdout: bytes = b""
     stderr: bytes = b""
@@ -157,7 +159,8 @@ def build_status(
       (`node.region`, else `run.status.region`), `run_id` (`run.spec.run_id`), `image` (Pod image reference with
       digest), `zone`, `capacity_type` (`spot` | `on-demand`), `price` (hourly price string), `spot_attempts`
       (spot attempts up to and including this task's attempt), `node_os`, `kubelet`, `runtime`, `nodeclass_hash`
-      (from `node`), `nice` (from `outcome`, else null).
+      (from `node`), `nice` (from `outcome`, else null), `artifact_wait_s` and `artifact_mb_s` (from `outcome`, else
+      null; meta.json has them only when set).
     Kubernetes facts (ignored by `meta_from_status`):
       `vendor, sku, key` (the output prefix = `task.name`), `pod`, `node` (node name), `node_claim`, `attempt`
       (attempt number), `reason` (`error_msg` when it is a `model.Reason` value, else null), `gpu_fallback`,
@@ -199,6 +202,8 @@ def build_status(
         "runtime": node.runtime if node else None,
         "nodeclass_hash": node.nodeclass_hash if node else None,
         "nice": outcome.nice if outcome else None,
+        "artifact_wait_s": outcome.artifact_wait_s if outcome else None,
+        "artifact_mb_s": outcome.artifact_mb_s if outcome else None,
         "vendor": run.spec.vendor,
         "sku": run.node_sku,
         "key": task.name,
@@ -220,6 +225,7 @@ def _canonical_meta(meta: dict, *, with_added: bool) -> dict:
         out.update({name: meta.get(name) for name in ADDED_META_FIELDS})
     else:
         out.update({name: meta[name] for name in ADDED_META_FIELDS if name in meta})
+    out.update({name: meta[name] for name in OPTIONAL_META_FIELDS if meta.get(name) is not None})
     if out["outputs"] is None:
         out["outputs"] = []
     return out

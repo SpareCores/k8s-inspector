@@ -1,0 +1,9 @@
+2026-06-17 23:41:51,774 - INFO - Starting server: vllm serve HuggingFaceTB/SmolLM2-135M-Instruct --port 8000 --max-model-len 2048 --dtype float16 --gpu-memory-utilization 0.50 --max-num-seqs 16 --max-num-batched-tokens 2048
+2026-06-17 23:49:24,204 - INFO - GuideLLM emitted 76 rows model=smol-135m workload=chat profile=sweep
+2026-06-17 23:49:24,877 - INFO - Starting server: vllm serve HuggingFaceTB/SmolLM2-135M-Instruct --port 8000 --max-model-len 4096 --dtype float16 --gpu-memory-utilization 0.38 --max-num-seqs 8 --max-num-batched-tokens 2048
+2026-06-17 23:56:47,088 - INFO - GuideLLM emitted 76 rows model=smol-135m workload=rag profile=sweep
+2026-06-17 23:56:47,666 - INFO - Starting server: vllm serve Qwen/Qwen2.5-0.5B-Instruct --port 8000 --max-model-len 2048 --dtype float16 --gpu-memory-utilization 0.50 --max-num-seqs 16 --max-num-batched-tokens 2048
+2026-06-18 00:05:31,169 - INFO - GuideLLM emitted 57 rows model=qwen-0.5b workload=chat profile=sweep
+2026-06-18 00:05:31,894 - INFO - Starting server: vllm serve Qwen/Qwen2.5-0.5B-Instruct --port 8000 --max-model-len 4096 --dtype float16 --gpu-memory-utilization 0.36 --max-num-seqs 8 --max-num-batched-tokens 2048
+2026-06-18 00:12:14,524 - INFO - GuideLLM emitted 57 rows model=qwen-0.5b workload=rag profile=sweep
+2026-06-18 00:12:15,094 - INFO - Starting server: vllm serve google/gemma-2-2b-it --port 8000 --max-model-len 2048 --dtype bfloat16 --gpu-memory-utilization 0.50 --max-num-seqs 16 --max-num-batched-tokens 2048

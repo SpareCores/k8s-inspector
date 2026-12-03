@@ -107,6 +107,13 @@ def test_status_meta_roundtrip_has_legacy_fields_first_then_added():
     assert not text.endswith("\n")
 
 
+def test_artifact_fields_are_in_meta_only_when_the_task_waited_for_artifacts():
+    base = {"start": "2026-01-01T00:00:00", "exit_code": 0}
+    assert not {"artifact_wait_s", "artifact_mb_s"} & render.meta_from_status({**base, "artifact_wait_s": None}).keys()
+    meta = render.meta_from_status({**base, "artifact_wait_s": 12.5, "artifact_mb_s": 80.0})
+    assert list(meta)[-2:] == ["artifact_wait_s", "artifact_mb_s"] and meta["artifact_mb_s"] == 80.0
+
+
 def test_iso_is_legacy_naive_utc_and_omits_zero_fraction():
     micro = datetime(2026, 11, 20, 12, 0, 44, 123456, tzinfo=UTC)
     assert render._iso(micro) == "2026-11-20T12:00:44.123456"

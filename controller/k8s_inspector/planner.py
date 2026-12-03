@@ -219,7 +219,7 @@ def _select(names: list[str]) -> list[TaskDef]:
 
 def _check_keeper(cfg: Config, vendor: str, sku: str, names: list[str]) -> None:
     try:
-        blocked = keeper.block_reasons(cfg.env, vendor, [sku], names)[sku]
+        blocked = keeper.block_reasons(cfg.env, vendor, [sku], tasks.parent_names(names))[sku]
     except Exception as e:  # any Keeper failure (HTTP, network, key file, bad JSON) is a clean error, not a traceback
         raise ValueError(f"cannot check eligibility with Keeper: {e} (use --force to skip the check)") from e
     if blocked:
@@ -808,14 +808,15 @@ def _due_tasks(
     now: datetime,
 ) -> dict[str, str] | None:
     """`{task name: why it is due}` of a SKU whose `schedule/<task>/meta.json` are `metas`, `blocked` the Keeper
-    reasons by task and `newest` its newest variant and the tasks that variant has (`NEW_VARIANT`); empty when
-    nothing is due, None when a meta is damaged (the SKU is skipped)."""
+    reasons by the name Keeper knows (`tasks.parent_of`: a subtask is blocked like its group) and `newest` its newest
+    variant and the tasks that variant has (`NEW_VARIANT`); empty when nothing is due, None when a meta is
+    damaged (the SKU is skipped)."""
     no_gpu = GPU_PROBE_TASK in blocked
     variant, present = newest
     first_seen, first_seen_read = None, False  # read at most once, and only when a task needs it
     due = {}
     for task in server_tasks:
-        if task.name in blocked or (task.gpu and no_gpu):
+        if tasks.parent_of(task) in blocked or (task.gpu and no_gpu):
             continue
         meta = metas.get(task.name)
         try:
@@ -911,7 +912,7 @@ def plan_cycle(
 
     server_tasks = [task for task in tasks.all_tasks() if not task.dbaas]
     try:
-        blocked = (keeper_cache or KeeperCache()).get(cfg.env, [task.name for task in server_tasks])
+        blocked = (keeper_cache or KeeperCache()).get(cfg.env, tasks.parent_names([task.name for task in server_tasks]))
     except Exception:
         log.exception("autoPlan skips the cycle: Keeper is not reachable")
         return []

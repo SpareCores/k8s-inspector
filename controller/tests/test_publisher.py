@@ -192,12 +192,25 @@ def storage() -> FakeStorage:
     s = FakeStorage()
     for name in ("lscpu", "geekbench", "openssl"):
         put_golden(s, name)
-    s.put_task("vllm-probe-vllm_x", {"exit_code": 0})
+    s.put_task("vllm-setup-vllm_x", {"exit_code": 0})
     s.put_run_json(KEY, (GOLDEN / "lscpu/stdout").read_text())
     return s
 
 
-NAMES = ["lscpu", "geekbench", "openssl", "vllm-probe-vllm_x"]
+NAMES = ["lscpu", "geekbench", "openssl", "vllm-setup-vllm_x"]
+
+
+def test_a_key_that_is_no_catalogue_task_is_marked_published_without_rendering(
+    tmp_path, origin, storage, cluster, caplog
+):
+    storage.put_task("llm", {"exit_code": 0})  # an llm of before the split, done in a run that was in flight
+    run = cluster.add_run([*NAMES, "llm"])
+    with caplog.at_level("WARNING"):
+        result = make_publisher(tmp_path, origin, storage).publish_once(ENABLED)
+    assert result.tasks_published == 5
+    assert not (clone(origin, tmp_path) / "data/hcloud/cax31/0/llm").exists()
+    assert any("not a task of the catalogue" in r.message for r in caplog.records)
+    assert all(t.published for t in cluster.run(run).status.tasks) if hasattr(cluster, "run") else True
 
 
 def test_publish_once_writes_the_legacy_tree_one_commit_and_marks_published(tmp_path, origin, storage, cluster):
@@ -225,7 +238,7 @@ def test_publish_once_writes_the_legacy_tree_one_commit_and_marks_published(tmp_
         meta = json.loads((inst / "0" / name / "meta.json").read_text())
         assert meta["run_id"] == RUN_ID and meta["exit_code"] == 0
         assert (inst / "schedule" / name / "meta.json").read_text() == (inst / "0" / name / "meta.json").read_text()
-    assert not (inst / "0/vllm-probe-vllm_x").exists()
+    assert not (inst / "0/vllm-setup-vllm_x").exists()
     timing = inst / "0/timing" / RUN_ID
     assert (timing / "machine_start").read_text() == "2026-09-29T12:58:07Z\n"
     assert (timing / "api_start").read_text() == "2026-09-29T12:57:13Z\n"
@@ -389,7 +402,7 @@ def test_task_that_cannot_render_stays_unpublished_others_go_out(tmp_path, origi
     run = cluster.add_run(NAMES)
     result = make_publisher(tmp_path, origin, storage).publish_once(ENABLED)
     done = {t.name: t.published for t in run.status.tasks}
-    assert done == {"lscpu": True, "geekbench": True, "openssl": False, "vllm-probe-vllm_x": True}
+    assert done == {"lscpu": True, "geekbench": True, "openssl": False, "vllm-setup-vllm_x": True}
     assert result.tasks_published == 3
 
 

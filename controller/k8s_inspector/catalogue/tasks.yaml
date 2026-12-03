@@ -35,6 +35,14 @@
 #   `--tasks` never includes these; naming them in `--tasks` does (without `--force` Keeper still checks them).
 # - DBaaS tasks have `dbaas: true` (the legacy DbaasDbTask, which also sets `workload_proxy`). They run only in a DBaaS
 #   run (explicit task name); an empty task list means every server task.
+# - Groups: an entry with `subtasks` is a group (llm, vllm), not a task. Each subtask `{name, command, artifacts,
+#   timeout, revision}` is the task `<group>__<name>` with the group's other keys; its `command` is the group's
+#   command plus its own, so its hash changes with the group's image or command (every subtask reruns) and with its
+#   own command, artifacts or revision (only it reruns). `timeout` is optional on the group. `stop_codes`: an exit code
+#   of a subtask that skips the rest of the group (-2). `setup: {command, timeout}`: runs once per attempt before the
+#   group's first due subtask and prints the plan (docs/reference/tasks.md "Task groups"). `artifacts: [{id, url | hf
+#   [, revision]}]` are downloaded by the fetcher service before the subtask starts.
+# - `services:` (after `tasks:`): long-lived Pods (`name`, `image`, `digest`, `secrets`), see docs/reference/tasks.md.
 # - Not ported: `timing` (publisher output, not a task).
 
 tasks:
@@ -303,20 +311,61 @@ tasks:
     priority: 12
     secrets: [sentinel]
 
-  # Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
+  # A group (conventions below): one subtask per model, so a finished model is not benchmarked again after an
+  # interruption and a new model runs alone. The fetcher service downloads the model files (`artifacts`) while
+  # earlier subtasks run; the subtasks run in list order, smallest first. Exit code 3 (the first token count failed)
+  # skips the larger models. Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
     image: ghcr.io/sparecores/benchmark-llm:main
     digest: sha256:66f63b7dd73775aac471606acb3e0c8dda9a228ce948c9c9b00dd39af11cb8c0
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
-    command: null
     version_command: --version
-    timeout: 90m
     priority: 13
     models_cache: true
     secrets: [sentinel, huggingface]
+    stop_codes: [3]
+    subtasks:
+      - name: smollm_135m
+        command: --model-urls https://huggingface.co/QuantFactory/SmolLM-135M-GGUF/resolve/b35f229108e4c5a4deeccccf9bf75cd46006fa7b/SmolLM-135M.Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_smollm_135m
+            url: https://huggingface.co/QuantFactory/SmolLM-135M-GGUF/resolve/b35f229108e4c5a4deeccccf9bf75cd46006fa7b/SmolLM-135M.Q4_K_M.gguf
+        timeout: 15m
+      - name: qwen_0_5b
+        command: --model-urls https://huggingface.co/Qwen/Qwen1.5-0.5B-Chat-GGUF/resolve/cfab082d2fef4a8736ef384dc764c2fb6887f387/qwen1_5-0_5b-chat-q4_k_m.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_qwen_0_5b
+            url: https://huggingface.co/Qwen/Qwen1.5-0.5B-Chat-GGUF/resolve/cfab082d2fef4a8736ef384dc764c2fb6887f387/qwen1_5-0_5b-chat-q4_k_m.gguf
+        timeout: 15m
+      - name: gemma_2b
+        command: --model-urls https://huggingface.co/mlabonne/gemma-2b-GGUF/resolve/8dd617a80664da2853999b6b1206595f1c33daa2/gemma-2b.Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_gemma_2b
+            url: https://huggingface.co/mlabonne/gemma-2b-GGUF/resolve/8dd617a80664da2853999b6b1206595f1c33daa2/gemma-2b.Q4_K_M.gguf
+        timeout: 20m
+      - name: llama_7b
+        command: --model-urls https://huggingface.co/TheBloke/LLaMA-7b-GGUF/resolve/0a1200190c8c1baafaa0b496c599ba68ad3d4056/llama-7b.Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_llama_7b
+            url: https://huggingface.co/TheBloke/LLaMA-7b-GGUF/resolve/0a1200190c8c1baafaa0b496c599ba68ad3d4056/llama-7b.Q4_K_M.gguf
+        timeout: 30m
+      - name: phi_4
+        command: --model-urls https://huggingface.co/microsoft/phi-4-gguf/resolve/b1e764cfdbdd0a3ed824d6a8424129eb0a2232ff/phi-4-q4.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_phi_4
+            url: https://huggingface.co/microsoft/phi-4-gguf/resolve/b1e764cfdbdd0a3ed824d6a8424129eb0a2232ff/phi-4-q4.gguf
+        timeout: 40m
+      - name: llama_3_3_70b
+        command: --model-urls https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/7bcd751e48e909680bd2168359dcf7fb53b12da8/Llama-3.3-70B-Instruct-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_llama_3_3_70b
+            url: https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/7bcd751e48e909680bd2168359dcf7fb53b12da8/Llama-3.3-70B-Instruct-Q4_K_M.gguf
+        timeout: 60m
 
-  # Unified vLLM: probe the GPU, Hub CPU and AVX2 CPU images in order (`--probe-only`, 18 minutes each), then the
-  # GuideLLM benchmark with the first image whose probe succeeded. `image` is the three images joined with "|".
+  # Unified vLLM, a group like llm. The setup runs once per attempt: it probes the GPU, Hub CPU and AVX2 CPU images in
+  # order (18 minutes each) with `--probe-only --plan-only`; the first image whose probe succeeded runs the subtasks,
+  # and the plan the setup printed gives them a fixed per-run budget and says which models do not fit the node.
+  # `image` is the three images joined with "|". The models are Hugging Face repositories the fetcher downloads.
   - name: vllm
     images:
       - ghcr.io/sparecores/benchmark-vllm-gpu:main
@@ -327,14 +376,44 @@ tasks:
       ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:85b675222608a386c48c41246c86d24f27c687e1e47d2d3ebd6ab9d727012113
       ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:2128bf3538b8414bd3b8dfb0351ac95be541ef0b2547fc4acacbc0bf859cdfc9
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
-    command: null
     version_command: --version
-    timeout: 3h
     priority: 14
     memory_cap: 0.85
     shm_gib: 4
     models_cache: true
     secrets: [sentinel, huggingface]
+    env:
+      BENCHMARK_VLLM_KEEP_MODELS: "1"  # exit code 3 on a stop, keep the downloaded models, no download of its own
+      HF_HUB_DISABLE_SHARED_BLOBS: "1"  # a model's files are in its own cache folder: the fetcher deletes it whole
+    stop_codes: [3]
+    setup:
+      command: --probe-only --plan-only
+      timeout: 18m
+    subtasks:
+      - name: smol_135m
+        command: --models HuggingFaceTB/SmolLM2-135M-Instruct
+        artifacts: [{id: vllm_smol_135m, hf: HuggingFaceTB/SmolLM2-135M-Instruct}]
+        timeout: 30m
+      - name: qwen_0_5b
+        command: --models Qwen/Qwen2.5-0.5B-Instruct
+        artifacts: [{id: vllm_qwen_0_5b, hf: Qwen/Qwen2.5-0.5B-Instruct}]
+        timeout: 30m
+      - name: gemma_2b
+        command: --models google/gemma-2-2b-it
+        artifacts: [{id: vllm_gemma_2b, hf: google/gemma-2-2b-it}]
+        timeout: 40m
+      - name: llama_8b
+        command: --models meta-llama/Llama-3.1-8B-Instruct
+        artifacts: [{id: vllm_llama_8b, hf: meta-llama/Llama-3.1-8B-Instruct}]
+        timeout: 60m
+      - name: phi_4
+        command: --models microsoft/phi-4
+        artifacts: [{id: vllm_phi_4, hf: microsoft/phi-4}]
+        timeout: 60m
+      - name: llama_70b
+        command: --models unsloth/Llama-3.3-70B-Instruct-bnb-4bit
+        artifacts: [{id: vllm_llama_70b, hf: unsloth/Llama-3.3-70B-Instruct-bnb-4bit}]
+        timeout: 90m
 
   - name: ffmpeg
     image: ghcr.io/sparecores/benchmark-ffmpeg:main
@@ -375,3 +454,11 @@ tasks:
     spot: false
     keeper_gated: true
     secrets: [sentinel]
+
+# Long-lived Pods next to the benchmarks, one per attempt (docs/reference/tasks.md "Services"). The fetcher downloads
+# the `artifacts` of the tasks into /models. TODO(DEV-1269): the digest is added by scripts/refresh_digests.py once
+# the image exists (sc-images PR "fetcher"); without it the Pod cannot be rendered.
+services:
+  - name: fetcher
+    image: ghcr.io/sparecores/fetcher:main
+    secrets: [huggingface]

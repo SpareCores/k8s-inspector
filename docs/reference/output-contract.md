@@ -23,7 +23,7 @@ dbaas-state/.pulumi/...                                  # Pulumi state of the D
 |---|---|
 | `<Y>/<m>/<d>` | the run's creation date (UTC), fixed for all attempts of the run |
 | `run_id` | `r<UTC yyyymmdd>t<hhmm>-<4 hex>`, lowercase `t`, for example `r20261120t0930-3f9c`; also the `timing/<run_id>/` directory in git and `TRACKER_EXTERNAL_RUN_ID` |
-| `<task>` | task name; vLLM probes as `vllm-probe-<image>`; a task repeated in a later attempt overwrites its keys |
+| `<task>` | task name (a subtask as `<group>__<sub>`, for example `llm__gemma_2b`); setup runs as `<group>-setup-<image>`; a task repeated in a later attempt overwrites its keys |
 | `run.json` | controller, see [run.json](#runjson) |
 | `status.json` | controller, after uploads are verified: the final `meta.json` content plus Kubernetes facts (Pod, reason, image digest, node) |
 | `K8SI_KEY_PREFIX` | optional, default empty: prepended to every key above (`<prefix>logs/inspect/…`), also when listing for `publish --rescan`; set it to run against a scratch prefix |
@@ -62,7 +62,7 @@ the contract to keep.
 | Path | Content | Read by sc-crawler |
 |---|---|---|
 | `data/<vendor>/<sku>/<N>/variant.json` | hardware variant (`id_version`, `id`, `first_seen`, lscpu fields) | no |
-| `data/<vendor>/<sku>/<N>/<task>/meta.json` | task result, [fields](#metajson) | `start`, `end`, `exit_code`, `version`, `kernel_version` |
+| `data/<vendor>/<sku>/<N>/<task>/meta.json` | task result (`<task>` of a [subtask](tasks.md#task-groups) is `<group>__<sub>`: one folder per llm or vllm model, `exit_code` `-2` for a skipped one), [fields](#metajson) | `start`, `end`, `exit_code`, `version`, `kernel_version` |
 | `data/<vendor>/<sku>/<N>/<task>/stdout`, `stderr` | raw output (empty streams not written) | per task parsers |
 | `.../geekbench/results.json` | geekbench transform | yes |
 | `.../dmidecode/parsed.json`, `.../openssl/parsed.json` | parsers | yes |
@@ -108,9 +108,21 @@ the capacity type of the node the task ran on, and `null` for a task that never 
 Added fields (sc-crawler reads `meta.json` as a dict and ignores unknown keys):
 `run_id, image, zone, capacity_type, price, spot_attempts, node_os, kubelet, runtime, nodeclass_hash, nice` (`nice`: the nice
 value the task ran at, from `sc-run`'s `result.json`; null when nice was disabled or could not be set).
+A task that waited for [artifacts](tasks.md#artifacts-and-the-fetcher-service) also has `artifact_wait_s` (seconds it waited
+for the fetcher) and `artifact_mb_s` (download speed of its artifacts); other tasks do not have the keys.
 A DBaaS meta may also carry `failed_regions`, the database regions of the start failures in a row (`DBAAS_CLIENT_FAILED`,
 `DBAAS_LEFTOVER_STACK`, `DBAAS_REGION_UNAVAILABLE`), carried like `start_retries`: written only when non-empty, and
 gone with any other result.
+
+A subtask folder converted from a legacy `llm/` or `vllm/` result (one-time migration) also has `migrated_from`:
+`{task, run_id, task_hash}` of the legacy run. Its `stderr_bytes` is null (only stdout is converted) and, when the legacy
+hash was not the last one (a `RERUN_` request or an older definition), its `task_hash` is `RERUN_` plus the subtask hash,
+so it stays due. The `start` and `end` of a migrated llm subtask are the first and last `test_time` of its rows, so they
+leave out the model load and the last test; those of a vllm subtask come from the stderr log.
+
+A subtask that an exit code 0 legacy run never reached has no folder, only a `schedule/<task>/meta.json` with exit code
+`-2` and `error_msg` `skipped: not reached by the monolithic run` (the other fields, `start` and `end` included, are the
+legacy run's): the planner treats it as final, so it does not rerun. Failed legacy runs and exit code 0 runs with no or empty stdout leave nothing, their subtasks run.
 
 Exit codes: [exit codes](exit-codes.md).
 
