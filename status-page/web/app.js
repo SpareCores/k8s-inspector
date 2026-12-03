@@ -6,7 +6,7 @@ const REFRESH_MS = 60_000;
 const STALE_MIN = 10;
 const MIN_SAMPLES = 20; // a statistic over fewer samples shows its count instead of a value
 const MIN_NODE_HOURS = 50; // the interruption rate needs this much spot server time as well
-const MAX_STATUS_BYTES = 1024 * 1024; // the collector caps it at 512 KB; anything bigger is not ours
+const MAX_STATUS_BYTES = 2 * 1024 * 1024; // the collector caps it at 1 MiB; anything bigger is not ours
 const VENDOR_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const LOGO_RE = /^https:\/\/sparecores\.com\/assets\/images\/vendors\/[a-z0-9-]{1,40}\.svg$/; // same pattern as the collector
 const PHASE_LABEL = { Pending: "Queued", Provisioning: "Starting server", Running: "Benchmarking", Releasing: "Releasing server", Publishing: "Publishing" };
@@ -324,7 +324,9 @@ async function load() {
     logos = new Map(d.vendors.map(v => [v.vendor, v.logo]));
     // a collector from before this section does not send it; a `waves` key of an older one is ignored
     d.provisioning = Array.isArray(d.provisioning) ? d.provisioning : [];
-    renderTiles(d); renderNow(d, now); renderChart(d); renderCoverage(d); renderWeek(d);
+    renderTiles(d); renderNow(d, now);
+    section(() => renderTimeline(d.timeline, names));
+    renderChart(d); renderCoverage(d); renderWeek(d);
     section(() => renderProvisioning(d));
     renderNew(d, now); renderRecent(d, now); renderFreshness(d, now);
   } catch (e) {

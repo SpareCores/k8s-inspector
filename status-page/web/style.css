@@ -141,6 +141,32 @@ h2 { font-size: 24px; font-weight: 300; color: var(--text-soft); margin: 0 0 14p
 .cov-track > div { height: 100%; background: var(--emerald); }
 .cov-pct { font-variant-numeric: tabular-nums; width: 42px; text-align: right; font-size: 13px; }
 
+/* Servers over time (timeline.js) */
+.tl-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 10px; }
+.tl-toolbar button { font: 500 14px var(--font-sans); color: var(--text-soft); background: transparent; border: 0; padding: 6px 12px; cursor: pointer; }
+.tl-toolbar button.on { background: var(--emerald-soft); color: var(--emerald); }
+.tl-ranges { display: inline-flex; border: 1px solid var(--emerald-line); border-radius: 8px; overflow: hidden; }
+.tl-ranges button + button { border-left: 1px solid var(--emerald-line); }
+.tl-now { border: 1px solid var(--emerald-line) !important; border-radius: 8px; }
+.tl-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); }
+.tl-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { display: inline-block; width: 16px; height: 10px; border-radius: 2px; }
+.sw.spot { background: var(--emerald); }
+.sw.od { background: var(--sky-400); }
+.sw.starting { border: 1px dashed var(--muted); }
+.sw.wait { border: 1px dashed var(--yellow); }
+.sw.int { background: linear-gradient(90deg, var(--emerald) 70%, var(--red) 70%); }
+.tl-frame { position: relative; border: 1px solid var(--emerald-line); border-radius: 12px; background: var(--secondary); overflow: hidden; }
+.tl-axis { display: block; width: 100%; border-bottom: 1px solid var(--emerald-line); cursor: grab; touch-action: pan-y; }
+.tl-scroll { max-height: 70vh; overflow-y: auto; overflow-x: hidden; }
+#tl-chart { display: block; width: 100%; cursor: grab; touch-action: pan-y; }
+.tl-dragging, .tl-dragging canvas { cursor: grabbing !important; }
+.tl-tip { position: absolute; z-index: 2; max-width: 300px; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.45;
+  background: var(--primary); border: 1px solid var(--emerald-line); box-shadow: 0 6px 24px rgb(0 0 0 / 40%); pointer-events: none; }
+.tl-tip b { font-family: var(--font-mono); font-weight: 400; color: var(--text); }
+.tl-tip .k { color: var(--muted); }
+#tl-meta { margin-top: 8px; }
+
 .site-footer { border-top: 1px solid var(--emerald); background: var(--secondary); padding: 32px 0 48px; margin-top: 56px; }
 .footer-row p { margin: 0 0 6px; font-size: 14px; font-weight: 300; }
 

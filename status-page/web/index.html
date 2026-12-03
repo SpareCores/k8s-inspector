@@ -9,6 +9,7 @@
   <meta name="description" content="What the Spare Cores benchmark cluster is running now, and what it has benchmarked so far.">
   <link rel="icon" type="image/png" href="https://sparecores.com/assets/images/logos/favicon-32x32.png">
   <link rel="stylesheet" href="style.css">
+  <script src="timeline.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -38,6 +39,37 @@
     <section class="block">
       <h2>Now</h2>
       <div id="now"></div>
+    </section>
+
+    <section class="block" id="timeline" hidden>
+      <h2>Servers over time</h2>
+      <p class="hint">Each box is one server: the light part is the start-up, the solid part the benchmark. Drag or swipe to move
+        in time, pinch or Ctrl + scroll to zoom. Tap a box for details.</p>
+      <div class="tl-toolbar">
+        <div class="tl-ranges" role="group" aria-label="Time range">
+          <button type="button" data-range="3600">1h</button>
+          <button type="button" data-range="21600">6h</button>
+          <button type="button" data-range="86400">24h</button>
+          <button type="button" data-range="259200">3d</button>
+          <button type="button" data-range="604800">7d</button>
+        </div>
+        <button type="button" id="tl-now" class="tl-now on" aria-pressed="true">Follow now</button>
+        <span class="tl-legend">
+          <span><i class="sw spot"></i>spot</span>
+          <span><i class="sw od"></i>on-demand</span>
+          <span><i class="sw starting"></i>starting</span>
+          <span><i class="sw wait"></i>waiting for capacity</span>
+          <span><i class="sw int"></i>interrupted</span>
+        </span>
+      </div>
+      <div class="tl-frame">
+        <canvas id="tl-axis" class="tl-axis" height="28" aria-hidden="true"></canvas>
+        <div class="tl-scroll" id="tl-scroll">
+          <canvas id="tl-chart" role="img" aria-label="Timeline of benchmark servers by cloud and region"></canvas>
+        </div>
+        <div class="tl-tip" id="tl-tip" hidden></div>
+      </div>
+      <p class="meta" id="tl-meta"></p>
     </section>
 
     <section class="block">
