@@ -15,8 +15,9 @@ interface contract.
   first task of the attempt, or `node_ready` in a record), the solid part the benchmark. Colour is the capacity type (spot
   or on-demand); a `SpotInterrupted` end has a red cap and a `NodeLost` end a yellow one. A server that is up now ends at
   "now" with a white edge. A Provisioning run with no node yet is a dashed outline: yellow when it is waiting for capacity
-  (the rule below), grey when it is starting. The range is 1 h to 7 days (6 h by default), "Follow now" keeps the view on
-  the present, and the view survives the minute refresh. Rows are packed from the boxes in view only, so empty regions
+  (the rule below), grey when it is starting; it has no region yet, so it sits in a row "not launched yet", last within
+  its cloud. The zoom range is 10 minutes to 7 days (buttons for 1 h to 7 days, 6 h by default), "Follow now" keeps the
+  view moving with the present (any pan stops it), and the view survives the minute refresh. Rows are packed from the boxes in view only, so empty regions
   and clouds disappear; on a phone the region name sits above its lanes. Only benchmark servers are shown: control-plane
   and other nodes are not in these sources, and the collector has no other API access.
 - **Finished runs, last 14 days**: finished runs per day.
@@ -152,7 +153,7 @@ site deploy only keys outside `data/`.
 | `name` (vendor display name, Keeper) | `^[A-Za-z0-9][A-Za-z0-9 ()-]{0,39}$` |
 | `logo` (vendor logo URL, Keeper) | `^https://sparecores\.com/assets/images/vendors/[a-z0-9-]{1,40}\.svg$`, else null; the client checks the same pattern |
 | per-vendor counts, `medianMinutes7d` | computed integers |
-| `timeline` | `{"days": 7, "servers": [...]}`, at most 5000 servers (the newest), sorted by start. A server is an array of 9 values, `[vendor, region, zone, sku, capacity, start, startupEnd, end, state]`: `vendor`, `sku`, `region` as above; `zone` `^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$` or null; `capacity` enum or null; `start`, `startupEnd`, `end` integer epoch seconds from times between 2020 and now+1h (`startupEnd` and `end` null when unknown or still up); `state` one of the attempt outcomes (Completed, SpotInterrupted, NodeLost, ProvisioningFailed, LaunchFailed, SpotUnavailable, SpotRejected, Cancelled, HarnessError) or `running`, `waiting`, `starting`. A server whose end is before its start is dropped; a `startupEnd` outside start and end is set to null |
+| `timeline` | `{"days": 7, "servers": [...]}`, sorted by start: at most 5000 finished servers (the newest) plus the live ones, trimmed to 700 KB of JSON, oldest finished servers first, so the timeline can never make the document too large. A server is an array of 9 values, `[vendor, region, zone, sku, capacity, start, startupEnd, end, state]`: `vendor`, `sku`, `region` as above; `zone` `^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$` or null; `capacity` enum or null; `region`, `zone` and `capacity` are null for `waiting` and `starting` servers, which are not launched yet; `start`, `startupEnd`, `end` integer epoch seconds from times between 2020 and now+1h (`startupEnd` and `end` null when unknown or still up); `state` one of the attempt outcomes (Completed, SpotInterrupted, NodeLost, ProvisioningFailed, LaunchFailed, SpotUnavailable, SpotRejected, Cancelled, HarnessError) or `running`, `waiting`, `starting`. A server whose end is before its start is dropped; a `startupEnd` outside start and end is set to null |
 | `provisioning[]` (per vendor in the deployment's list) | `vendor` as above; `startSpot`, `startOnDemand` (`n`, `medianS`, `p90S`, `apiS`, `bootS`, `joinS`), `spotWait` (`n`, `medianS`, `p90S`): integer seconds computed from validated times, or `capacity_wait_s` checked to be a number from 0 to 90 days; `spotTypes`, `spotTypesWithoutSpot`, `spotAttempts`, `spotInterrupted`, `spotCompleted`, `launches`, `launchesNoCapacity`: computed counts (an attempt's `outcome`, `capacity_type`, launch candidate outcomes and `launch_attempts_tried` are checked against enums and a small-int range first); `spotNodeHours`: computed, one decimal |
 
 The schema number changes only when a field changes meaning or goes away; new fields are additive, and the page treats a
@@ -162,12 +163,17 @@ know (an older document's `waves`), so the page and the collector can be deploye
 The timeline comes from two sources the collector already reads, and adds no API access:
 - *Finished servers*: every attempt of a run record that got a node (`api_start`, `end` and `region` present) and ended
   in the last 7 days: `api_start`, `node_ready`, `end`, `capacity_type`, `outcome` and `zone` of the attempt.
-- *Live servers*: the BenchmarkRuns in Provisioning, Running, Releasing or Publishing, current attempt
-  (`status.attempts[-1]`) only. With a `node` the server is `running`: `start` is the attempt's start, `startupEnd` the
-  earliest `start` of the `status.tasks` of that attempt number, region, zone and capacity come from the status. Without
-  a node, a Provisioning run is `waiting` (the rule below) or `starting`, from the attempt's start (else the run's
-  creation time), in the status region, else the region of the latest launch failure, else the first of `spec.regions`.
-  A live run whose run record exists already (the record is published before the run is deleted) is skipped.
+- *Live servers*: the BenchmarkRuns still in the cluster (any phase but Pending), current attempt
+  (`status.attempts[-1]`) only. With a `node`, region, zone and capacity come from the status (the node is there),
+  `start` is the attempt's start and `startupEnd` the earliest `start` of the `status.tasks` of that attempt number. The
+  server is `running` until the controller closes the attempt (`end` and a valid `outcome`, which happens before
+  Publishing); from then on it is a finished server with that outcome, also in Done, Failed and Cancelled runs not yet
+  deleted. Without a node, a Provisioning run is `waiting` (the rule below) or `starting`, from the attempt's start (else
+  the run's creation time), with no region: the status region belongs to an earlier attempt, and launch failures carry no
+  region. Earlier attempts of a live run (an interrupted one, say) appear only when the run's record lands. A live box
+  starts at the attempt's start and the record's `api_start` replaces it; both include the capacity wait, so a box does
+  not jump much when its record arrives. A live run whose run record exists already is skipped (matched by run id,
+  which is never published), so a server never shows twice. Finished live servers older than 7 days are left out.
 
 Never published:
 - node and NodeClaim names, IPs, run ids, labels, annotations and conditions;

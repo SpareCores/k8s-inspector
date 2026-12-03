@@ -34,7 +34,8 @@ python3 serve_preview.py 8088      # http://127.0.0.1:8088, with the response he
 ```
 
 The page fetches `data/status.json`; the preview server answers that path with the sample (or `STATUS_FILE`). It moves the
-sample's timeline forward so that it ends now, since the page draws the timeline relative to the current time.
+sample's timeline forward so that it ends now, since the page draws the timeline relative to the current time. The
+finished servers of the sample come from real run records; its live rows are hand-made (plausible, not real).
 
 With your own data, from `kubectl get -o json` dumps (`br.json` for the BenchmarkRuns and `offered-<vendor>.json` for
 each offered-type ConfigMap's `types.json.gz` content), writing the document locally instead of to S3:
