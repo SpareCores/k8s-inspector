@@ -101,7 +101,8 @@ def test_schedule_metas_and_legacy_removal(checkout):
         (VLLM, "vllm", ["qwen_0_5b", "smol_135m"]),
     ):
         schedule = checkout / server / "schedule"
-        assert sorted(p.name for p in schedule.iterdir() if p.name.startswith(group)) == [f"{group}__{s}" for s in subs]
+        every = sorted(t.name for t in tasks.all_tasks() if t.group == group)
+        assert sorted(p.name for p in schedule.iterdir() if p.name.startswith(group)) == every
         for sub in subs:
             assert (schedule / f"{group}__{sub}" / "meta.json").read_bytes() == (
                 checkout / server / "0" / f"{group}__{sub}" / "meta.json"
@@ -112,25 +113,59 @@ def test_schedule_metas_and_legacy_removal(checkout):
     assert (checkout / LLM / "0" / "lscpu" / "meta.json").exists()
     assert not list(checkout.glob("data/*/*/*/llm")) + list(checkout.glob("data/*/*/*/vllm"))
     assert not list(checkout.glob("data/*/*/schedule/llm")) + list(checkout.glob("data/*/*/schedule/vllm"))
-    assert (summary.subtask_folders, summary.schedule_metas, summary.removed) == (10, 10, 8)
+    assert (summary.subtask_folders, summary.schedule_metas, summary.removed) == (10, 16, 8)
+    assert summary.unreached == {"llm": 2, "vllm": 4}
     assert summary.skipped == {"failed run": 1}
 
 
-def test_planner_considers_migrated_subtasks_done(checkout):
+def test_unreached_models_get_a_final_schedule_meta_only(checkout):
     migrate.migrate(checkout)
 
-    llm = {t.name for t in tasks.all_tasks() if t.group == "llm"}
-    done = {"llm__gemma_2b", "llm__llama_7b", "llm__qwen_0_5b", "llm__smollm_135m"}
-    metas = {
-        p.parent.name: read_meta(p) for p in (checkout / LLM / "schedule").glob("*/meta.json") if p.parent.name in llm
-    }
-    assert set(metas) == done
-    for name, meta in metas.items():
-        assert planner.due_reason(tasks.get_task(name), meta, NOW) is None
-    # the planner's per-SKU selection: only the models without rows (and the other, unmigrated tasks) are due
+    parent = read_meta(FIXTURES / LLM / "0" / "llm" / "meta.json")
+    assert not (checkout / LLM / "0" / "llm__phi_4").exists()
+    meta = read_meta(checkout / LLM / "schedule" / "llm__phi_4" / "meta.json")
+    assert meta["exit_code"] == -2 and meta["error_msg"] == "skipped: not reached by the monolithic run"
+    assert meta["task_hash"] == tasks.subtask_hash("llm", "phi_4")
+    assert (meta["start"], meta["end"], meta["version"]) == (parent["start"], parent["end"], parent["version"])
+    assert meta["migrated_from"] == {"task": "llm", "run_id": None, "task_hash": parent["task_hash"]}
+
+
+def test_planner_considers_migrated_and_unreached_subtasks_done(checkout):
+    migrate.migrate(checkout)
+
     server_tasks = [t for t in tasks.all_tasks() if t.group == "llm"]
+    metas = {t.name: read_meta(checkout / LLM / "schedule" / t.name / "meta.json") for t in server_tasks}
+    for task in server_tasks:
+        assert planner.due_reason(task, metas[task.name], NOW) is None
     due = planner._due_tasks("alicloud", "ecs.c4.2xlarge", server_tasks, {}, metas, (None, frozenset()), None, NOW)
-    assert set(due) == llm - done == {"llm__phi_4", "llm__llama_3_3_70b"}
+    assert due == {}
+
+
+def test_unreached_meta_never_overrides_a_real_one(checkout):
+    server = checkout / LLM
+    shutil.copytree(server / "0" / "llm", server / "1" / "llm")
+    stdout = server / "1" / "llm" / "stdout"  # variant 1 has only the smollm rows
+    smol = [line for line in stdout.read_text().splitlines(keepends=True) if "SmolLM" in line]
+    stdout.write_text("".join(smol))
+    later = read_meta(server / "1" / "llm" / "meta.json") | {"end": "2027-01-01T00:00:00"}
+    (server / "1" / "llm" / "meta.json").write_text(json.dumps(later, separators=(",", ":")))
+
+    migrate.migrate(checkout)
+
+    assert read_meta(server / "schedule" / "llm__gemma_2b" / "meta.json")["exit_code"] == 0
+    assert read_meta(server / "schedule" / "llm__phi_4" / "meta.json")["exit_code"] == -2
+
+
+def test_stale_parent_writes_no_unreached_metas(checkout):
+    migrate.migrate(checkout)
+
+    schedule = checkout / VLLM_RERUN / "schedule"
+    assert sorted(p.name for p in schedule.glob("vllm__*")) == [
+        "vllm__gemma_2b",
+        "vllm__llama_8b",
+        "vllm__qwen_0_5b",
+        "vllm__smol_135m",
+    ]
 
 
 def test_rerun_is_a_noop(checkout):

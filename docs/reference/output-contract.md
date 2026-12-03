@@ -120,6 +120,10 @@ hash was not the last one (a `RERUN_` request or an older definition), its `task
 so it stays due. The `start` and `end` of a migrated llm subtask are the first and last `test_time` of its rows, so they
 leave out the model load and the last test; those of a vllm subtask come from the stderr log.
 
+A subtask that an exit code 0 legacy run never reached has no folder, only a `schedule/<task>/meta.json` with exit code
+`-2` and `error_msg` `skipped: not reached by the monolithic run` (the other fields, `start` and `end` included, are the
+legacy run's): the planner treats it as final, so it does not rerun. Failed legacy runs leave nothing, their subtasks run.
+
 Exit codes: [exit codes](exit-codes.md).
 
 ### last_attempt
