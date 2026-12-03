@@ -411,6 +411,16 @@ class Provisioning(unittest.TestCase):
             self.assertEqual((a["waitS"], a["tries"]), (None, None), bad)
         self.assertIsNone(c.seconds(float("nan")))
 
+    def test_uppercase_region_counts_as_a_node(self):
+        """OVH regions such as GRA11 are uppercase: they count as nodes in the provisioning numbers and show in Now."""
+        rec = record(attempt(5, region="GRA11"), vendor="ovh")
+        self.assertTrue(rec["attempts"][0]["node"])
+        self.assertEqual(c.provisioning([rec], "ovh", NOW)["startSpot"]["n"], 1)
+        self.assertEqual(c.clean_active(run(vendor="ovh", sku="b2-7"))["region"], "eu-central-1")
+        r = run(vendor="ovh", sku="b2-7")
+        r["status"]["region"] = "GRA11"
+        self.assertEqual(c.clean_active(r)["region"], "GRA11")
+
     def test_poisoned_attempt_fields(self):
         a = attempt(5, capacity="<b>", outcome="x" * 100, region="<script>", capacity_wait_s="9", launch_attempts_tried=True,
                     launch_attempts="junk")
@@ -443,11 +453,13 @@ def ep(**kw):
     return int((NOW - dt.timedelta(**kw)).timestamp())
 
 
-def live_run(phase="Running", attempt_n=1, node="bench-1", started=dict(minutes=30), tasks=(), **status):
+def live_run(phase="Running", attempt_n=1, node="bench-1", started=dict(minutes=30), tasks=(), closed=None, **status):
     """A BenchmarkRun of the timeline: spec.runId, the current attempt and its tasks."""
     attempts = [{"n": attempt_n, "start": ago(**started)}] if started else []
     if attempts and node:
         attempts[0]["node"] = node
+    if attempts and closed:  # the controller closes the attempt: (minutes ago, outcome)
+        attempts[0].update(end=ago(minutes=closed[0]), outcome=closed[1])
     return {"metadata": {"creationTimestamp": ago(hours=2)},
             "spec": {"vendor": "aws", "sku": "m5.large", "runId": "r20261202t1000-ab12", "regions": ["eu-west-1", "us-east-1"]},
             "status": {"phase": phase, "capacityType": "spot", "region": "eu-central-1", "zone": "eu-central-1a",
@@ -489,31 +501,48 @@ class Timeline(unittest.TestCase):
         r["status"]["attempts"] = [{"n": 1, "start": ago(hours=3), "node": "old"}, {"n": 2, "start": ago(minutes=5), "node": "new"}]
         self.assertEqual([x[5] for x in self.servers(runs=[r])], [ep(minutes=5)])
 
-    def test_waiting_and_starting(self):
-        ice = {"time": ago(minutes=2), "region": "us-east-1", "message": "InsufficientCapacity (x): none"}
-        starting = live_run("Provisioning", node=None, region=None)
-        waiting = live_run("Provisioning", node=None, region=None, launchFailures=[ice])
+    def test_waiting_and_starting_have_no_region(self):
+        ice = {"time": ago(minutes=2), "message": "InsufficientCapacity (x): none"}
+        starting = live_run("Provisioning", node=None)
+        waiting = live_run("Provisioning", node=None, launchFailures=[ice])
         waiting["spec"]["sku"] = "w1"
         rows = {r[3]: r for r in self.servers(runs=[starting, waiting])}
         self.assertEqual(rows["m5.large"][8], "starting")
         self.assertEqual(rows["w1"][8], "waiting")
-        for r in rows.values():
-            self.assertEqual((r[2], r[6], r[7], r[5]), (None, None, None, ep(minutes=30)))
+        for r in rows.values():  # the run's region is the previous attempt's: not published for a server not launched yet
+            self.assertEqual(r[1:5], [None, None, r[3], None])
+            self.assertEqual((r[5], r[6], r[7]), (ep(minutes=30), None, None))
 
-    def test_provisioning_start_and_region_fallbacks(self):
-        run0 = live_run("Provisioning", node=None, started=None, region=None)  # no attempt yet: the run's creation time
-        self.assertEqual(self.servers(runs=[run0])[0][1:6:4], ["eu-west-1", ep(hours=2)], "first of spec.regions")
-        quota = {"time": ago(minutes=9), "region": "ap-south-1", "message": "QuotaExceeded (x): no"}
-        later = {"time": ago(minutes=3), "region": "us-east-1", "message": "Fatal (x): no"}
-        failed = live_run("Provisioning", node=None, region=None, launchFailures=[later, quota])
-        self.assertEqual(self.servers(runs=[failed])[0][1], "us-east-1", "the latest launch failure")
-        own = live_run("Provisioning", node=None, launchFailures=[later])
-        self.assertEqual(self.servers(runs=[own])[0][1], "eu-central-1", "the run's own region first")
-        junk = live_run("Provisioning", node=None, region="<b>", launchFailures=[{"time": ago(minutes=1), "region": "x y"}])
-        self.assertEqual(self.servers(runs=[junk])[0][1], "eu-west-1", "invalid values are skipped")
+    def test_provisioning_start_falls_back_to_the_creation_time(self):
+        row = self.servers(runs=[live_run("Provisioning", node=None, started=None)])[0]
+        self.assertEqual((row[5], row[8]), (ep(hours=2), "starting"))
+
+    def test_publishing_run_with_a_closed_attempt_is_a_finished_server(self):
+        tasks = [{"name": "a", "attempt": 1, "start": ago(minutes=25)}]
+        run_ = live_run("Publishing", tasks=tasks, closed=(5, "Completed"))
+        self.assertEqual(self.servers(runs=[run_])[0],
+                         ["aws", "eu-central-1", "eu-central-1a", "m5.large", "spot", ep(minutes=30), ep(minutes=25), ep(minutes=5), "Completed"])
+        interrupted = live_run("Releasing", closed=(5, "SpotInterrupted"))
+        self.assertEqual(self.servers(runs=[interrupted])[0][7:], [ep(minutes=5), "SpotInterrupted"])
+        self.assertEqual(self.servers(runs=[live_run("Publishing", closed=(5, "<b>"))])[0][7:], [None, "running"],
+                         "an unknown outcome leaves it running")
+
+    def test_runs_not_yet_deleted_after_finishing(self):
+        done = live_run("Done", closed=(5, "Completed"))
+        self.assertEqual([r[8] for r in self.servers(runs=[done, live_run("Failed", closed=(4, "NodeLost"))])], ["Completed", "NodeLost"])
+        self.assertEqual(self.servers(runs=[live_run("Cancelled")]), [], "no closed attempt, no server")
+        old = live_run("Done", started=dict(days=9), closed=(60 * 24 * 8, "Completed"))
+        self.assertEqual(self.servers(runs=[old]), [], "outside the window")
+
+    def test_done_run_with_a_record_is_deduplicated(self):
+        rec = c.clean_record({"vendor": "aws", "sku": "m5.large", "phase": "Done", "run_id": "r20261202t1000-ab12",
+                              "attempts": [attempt(2)]})
+        done = live_run("Done", closed=(5, "Completed"))
+        self.assertEqual(len(self.servers([rec], [done])), 1)
+        self.assertEqual(len(self.servers([], [done])), 1)
 
     def test_other_phases_and_runs_without_node_are_not_servers(self):
-        runs = [live_run("Pending", node=None), live_run("Running", node=None), live_run("Done"), live_run("Failed"),
+        runs = [live_run("Pending", node=None), live_run("Running", node=None), live_run("Done", node=None),
                 live_run("Provisioning", node=None)]
         runs[-1]["spec"]["database"] = {"engine": "postgres"}
         self.assertEqual(self.servers(runs=runs), [])
@@ -547,6 +576,23 @@ class Timeline(unittest.TestCase):
         self.assertEqual([r[6] for r in rows], [None, None, rows[2][6], rows[3][6]], "an out-of-order startupEnd is dropped")
         self.assertEqual((rows[2][2], rows[3][4]), (None, None))
         self.assertEqual(self.servers(runs=[live_run(), live_run(region="x"), live_run(started=dict(minutes=-90))]), [self.servers(runs=[live_run()])[0]])
+        for state in ("waiting", "starting"):  # a server not launched yet is never given a region
+            self.assertEqual(c.server_row("aws", "eu-west-1", "z", "m5.large", "spot", NOW, None, None, state, NOW)[1:5],
+                             [None, None, "m5.large", None])
+
+    def test_live_servers_are_never_cut_by_the_cap(self):
+        recs = [record(attempt(i + 2)) for i in range(5)]
+        with mock.patch.object(c, "TIMELINE_MAX", 2):
+            rows = self.servers(recs, [live_run(started=dict(days=6))])
+        self.assertEqual([r[8] for r in rows], ["running", "Completed", "Completed"])
+
+    def test_byte_budget_drops_the_oldest_finished_first(self):
+        recs = [record(attempt(i + 2)) for i in range(10)]
+        with mock.patch.object(c, "TIMELINE_MAX_BYTES", 400):
+            rows = self.servers(recs, [live_run(started=dict(days=6))])
+        self.assertLess(len(rows), 11)
+        self.assertEqual(rows[0][8], "running")
+        self.assertEqual([r[5] for r in rows[1:]], [ep(hours=i + 2) for i in range(len(rows) - 2, -1, -1)], "the newest finished ones stay")
 
     def test_sorted_by_start_and_capped_at_the_newest(self):
         recs = [record(attempt(i + 2)) for i in range(5)]
@@ -568,6 +614,23 @@ class Timeline(unittest.TestCase):
         rows = [["upcloud", "us-nyc1", "us-nyc1-a", "DEV-16xCPU-64GB-A100", "on-demand", 1_900_000_000 + i, 1_900_000_100 + i,
                  1_900_005_000 + i, "SpotInterrupted"] for i in range(c.TIMELINE_MAX)]
         self.assertLess(len(c.encode({"schema": 1, "timeline": {"days": 7, "servers": rows}})), c.MAX_OUTPUT_BYTES - 100_000)
+
+
+class TimelineWorstCase(unittest.TestCase):
+    def test_full_timeline_of_maximum_length_values_fits(self):
+        vendor, sku, region, zone = "v" * 32, "s" * 64, "R" * 40, "Z" * 40
+        recs = [record(attempt(1 + 160 * i / c.TIMELINE_MAX, region=region, zone=zone, end_ago=0.5 + 160 * i / c.TIMELINE_MAX),
+                       vendor=vendor, sku=sku) for i in range(c.TIMELINE_MAX)]
+        ice = {"outcome": "InsufficientCapacity", "capacity_type": "spot"}
+        provisioning_runs = [record(attempt(48 * i + 5, launch_attempts_tried=50, launch_attempts=[ice] * 50, capacity_wait_s=99999),
+                                    vendor=v, sku=f"type{i}") for v in c.VENDORS for i in range(40)]
+        live = [live_run() for _ in range(300)]
+        doc = c.build(FakeAPI(live), FakeRepoWith(recs + provisioning_runs), {}, NOW)
+        body = c.encode(doc)  # does not raise
+        servers = doc["timeline"]["servers"]
+        self.assertLess(len(servers), c.TIMELINE_MAX + 300)
+        self.assertEqual(sum(1 for r in servers if r[8] == "running"), 300, "live servers stay")
+        self.assertLess(len(body), c.MAX_OUTPUT_BYTES)
 
 
 class FakeRepoWith(FakeRepo):

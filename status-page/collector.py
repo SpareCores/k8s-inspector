@@ -55,6 +55,7 @@ OUTCOMES = ("Completed", "SpotInterrupted", "NodeLost", "ProvisioningFailed", "L
             "SpotRejected", "Cancelled", "HarnessError")
 # The state of a server on the timeline: how its attempt ended, or where a live one stands.
 TIMELINE_STATES = (*OUTCOMES, "running", "waiting", "starting")
+NOT_LAUNCHED = ("waiting", "starting")  # a run asking for a server: no region, zone or capacity yet
 # SCarpenter's launch error classes that mean "the cloud has no capacity" (runner.py: CAPACITY_CLASSES).
 CAPACITY_ERRORS = ("InsufficientCapacity", "ZoneUnusable")
 # The classes SCarpenter names in a NodeClaim's launch failure message (launch.py: CLASS_REASONS), and the prefix of its
@@ -67,7 +68,8 @@ NEW_LIMIT = 50
 DAYS = 14
 PROVISIONING_DAYS = 30
 TIMELINE_DAYS = 7
-TIMELINE_MAX = 5000  # servers; the newest are kept
+TIMELINE_MAX = 5000  # finished servers; the newest are kept
+TIMELINE_MAX_BYTES = 700_000  # of JSON; the rest of the document stays well under MAX_OUTPUT_BYTES
 MAX_ATTEMPTS = 50  # attempts read from one record
 MAX_SECONDS = 90 * 86400
 EPOCH = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
@@ -457,11 +459,12 @@ def clean_active(run):
 def clean_attempt(a):
     """The fields of one attempt of a run record that the provisioning numbers need. The times stay datetimes."""
     candidates = as_dicts(a.get("launch_attempts"))[:MAX_ATTEMPTS]
+    region = match(REGION_RE, a.get("region"))
     return {
         "capacity": one_of(CAPACITY, a.get("capacity_type")),
         "outcome": one_of(OUTCOMES, a.get("outcome")),
-        "node": match(REGION_RE, a.get("region")) is not None,  # only an attempt that got a node has a region
-        "region": match(REGION_RE, a.get("region")),
+        "node": region is not None,  # only an attempt that got a node has a region
+        "region": region,
         "zone": match(ZONE_RE, a.get("zone")),
         "apiStart": parse_time(a.get("api_start")),
         "apiEnd": parse_time(a.get("api_end")),
@@ -590,29 +593,31 @@ def provisioning(records, vendor, now):
 
 def server_row(vendor, region, zone, sku, capacity, start, ready, end, state, now):
     """One timeline row, or None: [vendor, region, zone, sku, capacity, start, startupEnd, end, state] with times in epoch
-    seconds. Every value is checked; `zone`, `capacity`, `startupEnd` and `end` may be null. A finished state needs an
-    end and a live one has none. A start-up end that is out of order is dropped; an end before the start drops the
-    server."""
+    seconds. Every value is checked; `zone`, `capacity`, `startupEnd` and `end` may be null, and `region` for a server
+    that is not launched yet (waiting, starting). A finished state needs an end and a live one has none. A start-up end
+    that is out of order is dropped; an end before the start drops the server."""
     vendor, region, sku, state = match(VENDOR_RE, vendor), match(REGION_RE, region), match(SKU_RE, sku), one_of(TIMELINE_STATES, state)
     latest = now + dt.timedelta(hours=1)
     start, ready, end = (t if t and EPOCH <= t <= latest else None for t in (start, ready, end))
-    if not (vendor and region and sku and state and start) or (state in OUTCOMES) != (end is not None):
+    launched = state not in NOT_LAUNCHED
+    if not (vendor and sku and state and start) or (launched and not region) or (state in OUTCOMES) != (end is not None):
         return None
     if end and end < start:
         return None
     if ready and (ready < start or (end and ready > end)):
         ready = None
     epoch = lambda t: int(t.timestamp()) if t else None
-    return [vendor, region, match(ZONE_RE, zone), sku, one_of(CAPACITY, capacity), epoch(start), epoch(ready), epoch(end), state]
+    return [vendor, region if launched else None, match(ZONE_RE, zone) if launched else None, sku,
+            one_of(CAPACITY, capacity) if launched else None, epoch(start), epoch(ready), epoch(end), state]
 
 
 def live_server(run, now):
-    """The server of a BenchmarkRun that is provisioning or running, from its current attempt, or None. With a node it is
-    "running", and its start-up ends when the first task of that attempt starts. Without one, a Provisioning run is
-    "waiting" for capacity or "starting", in the region it is trying: the run's, else the latest launch failure's, else
-    the first the run may use."""
+    """The server of a BenchmarkRun still in the cluster, from its current attempt, or None. With a node, the server sits in
+    the run's region and zone (the node's): "running", or finished when the controller has closed the attempt (`end` and
+    `outcome`, which happens before Publishing). Its start-up ends when the first task of that attempt starts. Without a
+    node, a Provisioning run is "waiting" for capacity or "starting", in no region yet."""
     spec, status = as_dict(run.get("spec")), as_dict(run.get("status"))
-    phase = one_of(LIVE_PHASES, status.get("phase"))
+    phase = one_of((*LIVE_PHASES, *FINAL_PHASES), status.get("phase"))
     if not phase or spec.get("database"):
         return None
     attempts = as_dicts(status.get("attempts"))
@@ -621,37 +626,51 @@ def live_server(run, now):
     if attempt.get("node"):
         n = small_int(attempt.get("n"), 100)
         tasks = [t for x in as_dicts(status.get("tasks")) if n is not None and x.get("attempt") == n and (t := parse_time(x.get("start")))]
+        outcome, end = one_of(OUTCOMES, attempt.get("outcome")), parse_time(attempt.get("end"))
+        if not (outcome and end) and phase in FINAL_PHASES:
+            return None  # a finished run without a closed attempt has no server
         return server_row(spec.get("vendor"), status.get("region"), status.get("zone"), spec.get("sku"),
-                          status.get("capacityType"), start, min(tasks, default=None), None, "running", now)
+                          status.get("capacityType"), start, min(tasks, default=None), end if outcome else None,
+                          outcome or "running", now)
     if phase != "Provisioning":
         return None
-    failures = [(t, f) for f in as_dicts(status.get("launchFailures")) if (t := parse_time(f.get("time")))]
-    regions = spec.get("regions")
-    tried = [status.get("region"), max(failures, key=lambda x: x[0])[1].get("region") if failures else None,
-             regions[0] if isinstance(regions, list) and regions else None]
-    region = next((r for r in tried if match(REGION_RE, r)), None)
     state = "waiting" if waiting_for_capacity(status)[0] else "starting"
-    return server_row(spec.get("vendor"), region, None, spec.get("sku"), status.get("capacityType"),
+    return server_row(spec.get("vendor"), None, None, spec.get("sku"), None,
                       start or parse_time(as_dict(run.get("metadata")).get("creationTimestamp")), None, None, state, now)
+
+
+def fit_budget(rows):
+    """`rows` (oldest first) trimmed to TIMELINE_MAX_BYTES of JSON: the oldest finished servers go first, live ones stay.
+    The timeline never makes the whole document too large."""
+    sizes = [len(json.dumps(r, separators=(",", ":"))) + 1 for r in rows]
+    total, keep = sum(sizes), [True] * len(rows)
+    for i, row in enumerate(rows):
+        if total <= TIMELINE_MAX_BYTES:
+            break
+        if row[7] is not None:
+            keep[i], total = False, total - sizes[i]
+    return [r for r, k in zip(rows, keep) if k]
 
 
 def timeline(records, runs, now):
     """The servers of the last TIMELINE_DAYS, one row each, oldest start first: every finished attempt that got a node
-    (from the run records), and the current server of each live run (from the BenchmarkRuns). A live run whose record
-    exists already is left out, so a server never shows twice. Only benchmark servers are in these sources."""
+    (from the run records, the newest TIMELINE_MAX), and the current server of each run still in the cluster (from the
+    BenchmarkRuns). A run whose record exists already is left out, so a server never shows twice. Only benchmark
+    servers are in these sources."""
     since = now - dt.timedelta(days=TIMELINE_DAYS)
     rows = [server_row(r["vendor"], a["region"], a["zone"], r["sku"], a["capacity"], a["apiStart"], a["ready"], a["end"],
                        a["outcome"], now)
             for r in records for a in r["attempts"] if a["region"] and a["apiStart"] and a["end"] and a["end"] >= since]
+    rows = sorted((r for r in rows if r), key=lambda r: r[5])[-TIMELINE_MAX:]
     recorded = {r["runId"] for r in records if r["runId"]}
     for run in runs:
         try:
-            if match(RUN_ID_RE, as_dict(run.get("spec")).get("runId")) not in recorded and (row := live_server(run, now)):
+            row = None if match(RUN_ID_RE, as_dict(run.get("spec")).get("runId")) in recorded else live_server(run, now)
+            if row and (row[7] is None or row[7] >= since.timestamp()):
                 rows.append(row)
         except Exception as e:
             log(f"timeline run skipped: {type(e).__name__}")
-    rows = sorted((r for r in rows if r), key=lambda r: r[5])[-TIMELINE_MAX:]
-    return {"days": TIMELINE_DAYS, "servers": rows}
+    return {"days": TIMELINE_DAYS, "servers": fit_budget(sorted(rows, key=lambda r: r[5]))}
 
 
 # ---------- aggregate ----------
