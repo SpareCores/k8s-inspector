@@ -106,15 +106,14 @@ def test_schedule_metas_and_legacy_removal(checkout):
             assert (schedule / f"{group}__{sub}" / "meta.json").read_bytes() == (
                 checkout / server / "0" / f"{group}__{sub}" / "meta.json"
             ).read_bytes()
-    # failed and rerun-requested runs leave nothing behind, but the other tasks stay
+    # a failed run leaves nothing behind, the other tasks stay
     assert not [p for p in (checkout / LLM_FAILED).rglob("*") if p.is_file()]
-    assert not [p for p in (checkout / VLLM_RERUN).rglob("*") if p.is_file()]
     assert (checkout / LLM / "schedule" / "lscpu" / "meta.json").exists()
     assert (checkout / LLM / "0" / "lscpu" / "meta.json").exists()
     assert not list(checkout.glob("data/*/*/*/llm")) + list(checkout.glob("data/*/*/*/vllm"))
     assert not list(checkout.glob("data/*/*/schedule/llm")) + list(checkout.glob("data/*/*/schedule/vllm"))
-    assert (summary.subtask_folders, summary.schedule_metas, summary.removed) == (6, 6, 8)
-    assert summary.skipped == {"failed run": 1, "rerun requested": 1}
+    assert (summary.subtask_folders, summary.schedule_metas, summary.removed) == (10, 10, 8)
+    assert summary.skipped == {"failed run": 1}
 
 
 def test_planner_considers_migrated_subtasks_done(checkout):
@@ -190,17 +189,41 @@ def test_existing_subtask_result_is_kept(checkout):
     assert meta.read_text() == '{"new":"result"}'
 
 
-def test_newest_variant_gives_the_schedule_meta(checkout):
-    server = checkout / LLM
-    shutil.copytree(server / "0" / "llm", server / "1" / "llm")
-    later = read_meta(server / "1" / "llm" / "meta.json") | {
-        "start": "2026-05-01T10:00:00",
-        "end": "2026-05-01T11:00:00",
-    }
-    (server / "1" / "llm" / "meta.json").write_text(json.dumps(later, separators=(",", ":")))
+def test_stale_hash_stays_due(checkout):
+    migrate.migrate(checkout)
+
+    for folder in ("0", "schedule"):
+        sub = next((checkout / VLLM_RERUN / folder).glob("vllm__*"))
+        meta = read_meta(sub / "meta.json")
+        assert meta["task_hash"] == "RERUN_" + tasks.subtask_hash("vllm", sub.name.split("__", 1)[1])
+        assert meta["migrated_from"]["task_hash"].startswith("RERUN_")
+        assert planner.due_reason(tasks.get_task(sub.name), meta, NOW) == "task hash changed"
+    assert read_meta(checkout / LLM / "0" / "llm__gemma_2b" / "meta.json")["stderr_bytes"] is None
+
+
+def test_rerun_after_a_crash_writes_the_missing_schedule_metas(checkout):
+    migrate.migrate(checkout)
+    done = tree(checkout)
+    (checkout / LLM / "schedule" / "llm__gemma_2b" / "meta.json").unlink()
+    legacy = checkout / LLM / "0" / "llm"
+    legacy.mkdir()
+    shutil.copy(FIXTURES / LLM / "0" / "llm" / "meta.json", legacy)
+    shutil.copy(FIXTURES / LLM / "0" / "llm" / "stdout", legacy)
 
     migrate.migrate(checkout)
 
-    schedule = read_meta(server / "schedule" / "llm__gemma_2b" / "meta.json")
-    assert schedule == read_meta(server / "1" / "llm__gemma_2b" / "meta.json")
-    assert schedule["migrated_from"]["task"] == "llm"
+    assert tree(checkout) == done
+
+
+def test_newest_variant_gives_the_schedule_meta(checkout):
+    server = checkout / LLM
+    shutil.copytree(server / "0" / "llm", server / "1" / "llm")
+    stdout = server / "1" / "llm" / "stdout"
+    stdout.write_text(stdout.read_text().replace("2026-04-04", "2026-05-01"))
+
+    migrate.migrate(checkout)
+
+    variant_0 = read_meta(server / "0" / "llm__gemma_2b" / "meta.json")
+    variant_1 = read_meta(server / "1" / "llm__gemma_2b" / "meta.json")
+    assert variant_1["end"] > variant_0["end"] and variant_1["end"].startswith("2026-05-01")
+    assert read_meta(server / "schedule" / "llm__gemma_2b" / "meta.json") == variant_1

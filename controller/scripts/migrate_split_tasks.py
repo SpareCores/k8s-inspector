@@ -7,7 +7,11 @@ by model (llm: basename of `model_filename`, vllm: `model_id`) and each model wi
 `<group>__<sub>/` (stdout and meta.json). The subtask's schedule meta `schedule/<group>__<sub>/meta.json` is written
 from the newest of its variant metas, so the planner sees the subtask as done with the current catalogue hash.
 Finally the legacy `llm/`, `vllm/` folders and `schedule/llm`, `schedule/vllm` go, including those of failed runs.
-Models without rows, failed runs and runs with a `RERUN_` hash get no subtask folder: their subtasks are due.
+Models without rows and failed runs get no subtask folder: their subtasks are due. A run whose hash is not the
+current legacy hash (a `RERUN_` request or an older task definition) is migrated, but its subtasks get
+`RERUN_<subtask hash>` as `task_hash`, so the data stays in the tree and the subtasks are still due.
+The start and end of a migrated llm subtask are the first and last `test_time` of its rows, so they leave out the
+model load and the last test; vllm times come from the stderr log.
 
 The subtask names and hashes come from the catalogue of this checkout, so run it from the commit that is deployed.
 Deterministic; a second run finds nothing to do. Commit the result to sc-inspector-data as one commit.
@@ -27,6 +31,11 @@ from k8s_inspector import tasks
 
 GROUPS = ("llm", "vllm")
 RERUN_PREFIX = "RERUN_"
+# `task_hash` of the legacy llm and vllm tasks in their last version; any other hash of an exit code 0 run is stale
+LEGACY_HASHES = {
+    "llm": "e25296eadb4d38faa23965d201bba3e7cf5c0d45",
+    "vllm": "423672d23c8f0d5838a08d902dad4aa3bcee2561",
+}
 STDERR_TIME = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),(\d{3}) - ")
 
 
@@ -58,7 +67,7 @@ def row_model(group: str, row: dict) -> str | None:
     if group == "llm":
         filename = row.get("model_filename")
         return filename.rsplit("/", 1)[-1] if filename else None
-    return row.get("model_id") or row.get("model")
+    return row.get("model_id")
 
 
 def split_rows(group: str, stdout: str) -> tuple[dict[str, list[tuple[str, dict]]], int]:
@@ -103,21 +112,21 @@ def vllm_times(stderr: str, model_id: str, short_name: str | None) -> tuple[str,
     return start.isoformat(), end.isoformat()
 
 
-def subtask_meta(parent: dict, group: str, run_dir: Path, rows: list[tuple[str, dict]]) -> dict:
+def subtask_meta(parent: dict, group: str, sub: str, model: str, run_dir: Path, rows: list[tuple[str, dict]]) -> dict:
     """The parent's meta with the subtask's hash, times, stdout size and `migrated_from`."""
-    model = row_model(group, rows[0][1])
     if group == "llm":
         times = llm_times([row for _, row in rows])
     else:
         stderr_path = run_dir / "stderr"
         stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.exists() else ""
         times = vllm_times(stderr, model, rows[0][1].get("model"))
-    sub = tasks.subtask_for_model(group, model).split(tasks.SUBTASK_SEPARATOR, 1)[1]
     meta = dict(parent)
     meta["task_hash"] = tasks.subtask_hash(group, sub)
+    if parent.get("task_hash") != LEGACY_HASHES[group]:
+        meta["task_hash"] = RERUN_PREFIX + meta["task_hash"]  # still due
     meta["start"], meta["end"] = times or (parent.get("start"), parent.get("end"))
     meta["stdout_bytes"] = len("".join(line for line, _ in rows).encode())
-    meta["stderr_bytes"] = 0
+    meta["stderr_bytes"] = None
     meta["outputs"] = ["stdout"]
     meta["migrated_from"] = {
         "task": group,
@@ -133,8 +142,9 @@ def dump_meta(meta: dict) -> str:
 
 
 def newest(metas: list[dict]) -> dict:
-    """The schedule meta of a subtask: the one that ended last (`render.select_schedule_meta` for successes)."""
-    return max(metas, key=lambda meta: (meta["end"], meta["start"]))
+    """The schedule meta of a subtask: the one that ended last. `render.select_schedule_meta` reads the variant
+    folders from disk and prefers current-hash results, which does not fit a dry run or `RERUN_` hashes."""
+    return max(metas, key=lambda meta: (meta.get("end") or "", meta.get("start") or ""))
 
 
 def migrate_server(server: Path, summary: Summary, dry_run: bool) -> None:
@@ -148,14 +158,15 @@ def migrate_server(server: Path, summary: Summary, dry_run: bool) -> None:
             legacy.append(run_dir)
             for sub, meta, stdout in convert_run(run_dir, group, summary):
                 folder = variant / f"{group}{tasks.SUBTASK_SEPARATOR}{sub}"
-                if (folder / "meta.json").exists():
+                if (folder / "meta.json").exists():  # a result already there (also after a crash) is kept
                     summary.skipped["subtask folder exists"] += 1
-                    continue
-                if not dry_run:
-                    folder.mkdir(exist_ok=True)
-                    (folder / "stdout").write_text(stdout, encoding="utf-8")
-                    (folder / "meta.json").write_text(dump_meta(meta), encoding="utf-8")
-                summary.subtask_folders += 1
+                    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                else:
+                    if not dry_run:
+                        folder.mkdir(exist_ok=True)
+                        (folder / "stdout").write_text(stdout, encoding="utf-8")
+                        (folder / "meta.json").write_text(dump_meta(meta), encoding="utf-8")
+                    summary.subtask_folders += 1
                 schedule_metas.setdefault(f"{group}{tasks.SUBTASK_SEPARATOR}{sub}", []).append(meta)
     for name, metas in sorted(schedule_metas.items()):
         path = server / "schedule" / name / "meta.json"
@@ -183,9 +194,6 @@ def convert_run(run_dir: Path, group: str, summary: Summary) -> list[tuple[str, 
     if parent.get("exit_code") != 0:
         summary.skipped["failed run"] += 1
         return []
-    if str(parent.get("task_hash")).startswith(RERUN_PREFIX):
-        summary.skipped["rerun requested"] += 1
-        return []
     try:
         stdout = (run_dir / "stdout").read_text(encoding="utf-8")
     except OSError:
@@ -202,7 +210,7 @@ def convert_run(run_dir: Path, group: str, summary: Summary) -> list[tuple[str, 
             summary.unknown_models[(group, model)] += len(rows)
             continue
         sub = key.split(tasks.SUBTASK_SEPARATOR, 1)[1]
-        meta = subtask_meta(parent, group, run_dir, rows)
+        meta = subtask_meta(parent, group, sub, model, run_dir, rows)
         converted.append((sub, meta, "".join(line for line, _ in rows)))
     if not converted:
         summary.skipped["no rows"] += 1

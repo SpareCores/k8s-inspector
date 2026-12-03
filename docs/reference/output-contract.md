@@ -114,6 +114,12 @@ A DBaaS meta may also carry `failed_regions`, the database regions of the start 
 `DBAAS_LEFTOVER_STACK`, `DBAAS_REGION_UNAVAILABLE`), carried like `start_retries`: written only when non-empty, and
 gone with any other result.
 
+A subtask folder converted from a legacy `llm/` or `vllm/` result (one-time migration) also has `migrated_from`:
+`{task, run_id, task_hash}` of the legacy run. Its `stderr_bytes` is null (only stdout is converted) and, when the legacy
+hash was not the last one (a `RERUN_` request or an older definition), its `task_hash` is `RERUN_` plus the subtask hash,
+so it stays due. The `start` and `end` of a migrated llm subtask are the first and last `test_time` of its rows, so they
+leave out the model load and the last test; those of a vllm subtask come from the stderr log.
+
 Exit codes: [exit codes](exit-codes.md).
 
 ### last_attempt
