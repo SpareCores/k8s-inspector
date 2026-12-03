@@ -13,6 +13,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "tasks"
 LEGACY_HASHES = json.loads((FIXTURES / "legacy_hashes.json").read_text())["hashes"]
 NOT_PORTED = {"timing"}
 NEW_TASKS = {"gpu_facts"}
+GROUPS = {"llm", "vllm"}  # legacy tasks that are task groups now: their legacy hashes are the monolithic ones
+SUBTASKS = {t.name for t in tasks.all_tasks() if t.group}
 
 
 def node(*, gpu: bool) -> NodeFacts:
@@ -28,10 +30,11 @@ def node(*, gpu: bool) -> NodeFacts:
 
 def test_every_legacy_task_is_ported():
     names = {task.name for task in tasks.all_tasks()}
-    assert names == (LEGACY_HASHES.keys() - NOT_PORTED) | NEW_TASKS
+    assert names == (LEGACY_HASHES.keys() - NOT_PORTED - GROUPS) | NEW_TASKS | SUBTASKS
+    assert {t.group for t in tasks.all_tasks() if t.group} == GROUPS
 
 
-@pytest.mark.parametrize("name", sorted(LEGACY_HASHES.keys() - NOT_PORTED))
+@pytest.mark.parametrize("name", sorted(LEGACY_HASHES.keys() - NOT_PORTED - GROUPS))
 def test_hash_equals_legacy(name):
     assert tasks.task_hash(tasks.get_task(name)) == LEGACY_HASHES[name]
 
@@ -64,7 +67,7 @@ def test_probe_group_is_the_parallel_tasks():
 
 
 def test_catalogue_facts_ported():
-    geekbench, vllm, storage = (tasks.get_task(n) for n in ("geekbench", "vllm", "storage"))
+    geekbench, vllm, storage = (tasks.get_task(n) for n in ("geekbench", "vllm__smol_135m", "storage"))
     assert geekbench.memory_cap == 0.85
     assert geekbench.transforms == ("raw", "fetch_geekbench_results")
     assert geekbench.secrets == ("sentinel", "geekbench")
@@ -73,10 +76,10 @@ def test_catalogue_facts_ported():
     assert len(vllm.images) == 3
     assert storage.privileges == {"host_pid"}
     assert storage.priority == float("inf")
-    assert tasks.get_task("llm").timeout == timedelta(minutes=90)
+    assert tasks.get_task("llm__phi_4").timeout == timedelta(minutes=40)
     assert tasks.get_task("pgbench_postgres_ro_durable").collect == ("/tmp/pg-server.log:postgres.log",)
-    assert "huggingface" in tasks.get_task("llm").secrets
-    assert not any("huggingface" in task.secrets for task in tasks.all_tasks() if task.name not in ("llm", "vllm"))
+    assert "huggingface" in tasks.get_task("llm__phi_4").secrets
+    assert not any("huggingface" in task.secrets for task in tasks.all_tasks() if task.group not in GROUPS)
     assert {t.name for t in tasks.all_tasks() if t.gpu} == {"nvidia_smi", "gpu_facts", "nvbandwidth"}
 
 
@@ -119,14 +122,14 @@ def test_precheck_gpu_tasks():
         task = tasks.get_task(name)
         assert tasks.precheck(task, node(gpu=False)) == "GPU task on a node without an NVIDIA GPU"
         assert tasks.precheck(task, node(gpu=True)) is None
-    assert tasks.precheck(tasks.get_task("vllm"), node(gpu=False)) is None
+    assert tasks.precheck(tasks.get_task("vllm__smol_135m"), node(gpu=False)) is None
     assert tasks.precheck(tasks.get_task("openssl"), node(gpu=False)) is None
 
 
 def test_allows_spot():
-    short = [tasks.get_task("openssl"), tasks.get_task("vllm")]  # 1 h, 3 h
+    short = [tasks.get_task("openssl"), tasks.get_task("vllm__llama_70b")]  # 1 h, 90 min
     assert tasks.allows_spot(short, 240)
-    assert not tasks.allows_spot(short, 120)
+    assert not tasks.allows_spot(short, 80)
     assert not tasks.allows_spot([tasks.get_task("stressnglongrun")], 240)
     assert not tasks.allows_spot([tasks.get_task("stressnglongrun")], 24 * 60)  # spot=False, whatever the limit
     assert tasks.allows_spot([], 240)
@@ -188,7 +191,8 @@ def test_load_catalogue_duplicate(tmp_path):
 
 
 def test_every_catalogue_image_has_a_digest():
-    """`scripts/refresh_digests.py` pins them; a new task needs a run of it."""
+    """`scripts/refresh_digests.py` pins them; a new task needs a run of it. The fetcher service is the exception
+    until its image exists (DEV-1269)."""
     for task in tasks.all_tasks():
         for image in task.images or (task.image,):
             assert tasks.image_ref(task, image if task.images else None).startswith(f"{image}@sha256:")
@@ -201,3 +205,133 @@ def test_load_catalogue_rejects_duplicate_yaml_keys(tmp_path):
     )
     with pytest.raises(ValueError, match=r"duplicate YAML keys \['a'\]"):
         tasks.load_catalogue(catalogue)
+
+
+# --------------------------------------------------------------------------- task groups
+
+GROUP = """\
+tasks:
+  - name: g
+    image: x/g:main
+    digest: sha256:gg
+    command: --common
+    entrypoint: [/run]
+    timeout: 20m
+    stop_codes: [3]
+    setup: {command: --plan, timeout: 5m}
+    subtasks:
+      - name: small
+        command: --models a/small
+        artifacts: [{id: small, hf: a/small}]
+      - name: big
+        command: --model-urls https://h/x/big.gguf
+        artifacts: [{id: big, url: https://h/x/big.gguf}]
+        timeout: 1h
+        revision: 2
+  - {name: plain, image: x/p:main, command: run, timeout: 1m}
+"""
+
+
+def load_group(tmp_path, text=GROUP):
+    path = tmp_path / "tasks.yaml"
+    path.write_text(text)
+    return {t.name: t for t in tasks.load_catalogue(path)}
+
+
+def test_group_entry_becomes_subtasks_and_a_setup(tmp_path):
+    found = load_group(tmp_path)
+    assert list(found) == ["g__small", "g__big", "g__setup", "plain"]
+    small, big, setup = found["g__small"], found["g__big"], found["g__setup"]
+    assert (small.group, small.position, big.position) == ("g", 0, 1)
+    assert small.command == "--common --models a/small" and small.timeout == timedelta(minutes=20)
+    assert big.timeout == timedelta(hours=1) and big.revision == 2 and big.stop_codes == (3,)
+    assert small.artifacts[0].hf == "a/small" and big.artifacts[0].url == "https://h/x/big.gguf"
+    assert setup.setup and setup.command == "--common --plan" and setup.timeout == timedelta(minutes=5)
+    assert found["plain"].group is None and not found["plain"].artifacts
+
+
+def test_subtask_hash_changes_with_its_own_inputs_or_the_group_image_only(tmp_path):
+    found = load_group(tmp_path)
+    small, big = (tasks.task_hash(found[n]) for n in ("g__small", "g__big"))
+    assert small != big
+    other = load_group(tmp_path, GROUP.replace("a/small", "a/smaller"))
+    assert tasks.task_hash(other["g__small"]) != small and tasks.task_hash(other["g__big"]) == big
+    image = load_group(tmp_path, GROUP.replace("x/g:main", "x/g:next"))
+    assert tasks.task_hash(image["g__small"]) != small and tasks.task_hash(image["g__big"]) != big
+    command = load_group(tmp_path, GROUP.replace("--common", "--other"))
+    assert tasks.task_hash(command["g__small"]) != small
+    digest = load_group(tmp_path, GROUP.replace("sha256:gg", "sha256:hh"))
+    assert tasks.task_hash(digest["g__small"]) == small and tasks.task_hash(digest["g__big"]) == big
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "{name: a__b, command: c}",  # the separator is the group's
+        "{name: ok, command: c, artifacts: [{id: x}]}",  # neither url nor hf
+        "{name: ok, command: c, artifacts: [{id: x, url: u, hf: r}]}",
+        "{name: ok, command: c, artifacts: [{id: x, url: 'https://h/f.gguf?download=1'}]}",
+        "{name: ok, command: c, artifacts: [{id: x, url: 'https://h/f.gguf#a'}]}",
+        "{name: ok, command: c, artifacts: [{id: X, hf: r}]}",
+        "{name: ok, command: c, unknown: 1}",
+    ],
+)
+def test_bad_subtask_is_rejected(tmp_path, bad):
+    text = f"tasks:\n  - name: g\n    image: i\n    timeout: 1m\n    subtasks:\n      - {bad}\n"
+    with pytest.raises(ValueError):
+        load_group(tmp_path, text)
+
+
+def test_catalogue_groups_cover_the_models_of_the_monolithic_images():
+    llm = [t for t in tasks.all_tasks() if t.group == "llm"]
+    assert [t.name for t in llm] == [
+        f"llm__{n}" for n in ("smollm_135m", "qwen_0_5b", "gemma_2b", "llama_7b", "phi_4", "llama_3_3_70b")
+    ]
+    assert [t.artifacts[0].url.rsplit("/", 1)[-1] for t in llm] == [
+        "SmolLM-135M.Q4_K_M.gguf",
+        "qwen1_5-0_5b-chat-q4_k_m.gguf",
+        "gemma-2b.Q4_K_M.gguf",
+        "llama-7b.Q4_K_M.gguf",
+        "phi-4-q4.gguf",
+        "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+    ]
+    vllm = [t for t in tasks.all_tasks() if t.group == "vllm"]
+    assert [a.hf for t in vllm for a in t.artifacts] == [
+        "HuggingFaceTB/SmolLM2-135M-Instruct",
+        "Qwen/Qwen2.5-0.5B-Instruct",
+        "google/gemma-2-2b-it",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        "microsoft/phi-4",
+        "unsloth/Llama-3.3-70B-Instruct-bnb-4bit",
+    ]
+    assert all(f"--models {t.artifacts[0].hf}" in t.command for t in vllm)
+    assert all(t.stop_codes == (3,) for t in llm + vllm)
+    assert tasks.get_setup("vllm").command == "--probe-only --plan-only" and tasks.get_setup("llm") is None
+
+
+def test_models_map_to_subtask_keys():
+    assert tasks.subtask_for_model("llm", "gemma-2b.Q4_K_M.gguf") == "llm__gemma_2b"
+    assert tasks.subtask_for_model("vllm", "meta-llama/Llama-3.1-8B-Instruct") == "vllm__llama_8b"
+    assert tasks.subtask_for_model("vllm", "smol_135m") == "vllm__smol_135m"
+    assert tasks.subtask_for_model("vllm", "no/such") is None
+    assert tasks.subtask_for_model("llm", "gemma-2b.Q4_K_M.gguf") != tasks.subtask_for_model(
+        "vllm", "gemma-2b.Q4_K_M.gguf"
+    )
+    assert tasks.subtask_hash("llm", "gemma_2b") == tasks.task_hash(tasks.get_task("llm__gemma_2b"))
+
+
+def test_select_tasks_expands_groups_and_keeper_uses_group_names():
+    assert [t.name for t in tasks.select_tasks(["llm"])] == [t.name for t in tasks.all_tasks() if t.group == "llm"]
+    assert [t.name for t in tasks.select_tasks(["llm__phi_4", "membench"])] == ["membench", "llm__phi_4"]
+    assert "llm__phi_4" in {t.name for t in tasks.select_tasks([])}
+    assert "llm__setup" not in {t.name for t in tasks.all_tasks()} and not tasks.all_tasks()[0].setup
+    assert tasks.parent_names(["llm__phi_4", "llm__gemma_2b", "vllm__phi_4", "membench"]) == ["llm", "vllm", "membench"]
+
+
+def test_setup_keys_and_fetcher_service():
+    setup = tasks.get_setup("vllm")
+    key = tasks.setup_key(setup, setup.images[0])
+    assert key == "vllm-probe-benchmark-vllm-gpu" and tasks.setup_of_key(key) is setup
+    assert tasks.setup_of_key("vllm__phi_4") is None and tasks.setup_of_key("lscpu") is None
+    service = tasks.get_service("fetcher")
+    assert service.image == "ghcr.io/sparecores/fetcher:main" and service.secrets == ("huggingface",)

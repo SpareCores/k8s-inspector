@@ -23,15 +23,20 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sparecores/k8s-inspector/internal/fetch"
 	"github.com/sparecores/k8s-inspector/internal/heartbeat"
 	"github.com/sparecores/k8s-inspector/internal/upload"
 )
 
 // Exit codes written to result.json (docs/reference/exit-codes.md).
 const (
-	CodeHarnessError = 256
-	CodeTimeout      = -6
+	CodeHarnessError  = 256
+	CodeTimeout       = -6
+	CodeNeverFinished = -4
 )
+
+// awaitPoll is how often the artifact markers are looked at; a variable so tests can speed it up.
+var awaitPoll = 2 * time.Second
 
 // Range of the Config.Nice value.
 const (
@@ -78,6 +83,11 @@ type Config struct {
 	Rlimits      []string // "NAME=SOFT[:HARD]" limits for the task process only; see ParseRlimit
 	MirrorLogs   bool     // copy the task's stdout and stderr to sc-run's own, for `kubectl logs`
 	Nice         int      // nice value of the task process, MinNice..MaxNice (see withNice); 0 leaves it unchanged
+	// Artifacts the fetcher service must have downloaded before the command starts (FetchDir is its protocol
+	// directory, Task is the holder name). They are released when the task ends, whatever its result.
+	Artifacts       []fetch.Spec
+	FetchDir        string
+	ArtifactTimeout time.Duration
 }
 
 // Result is result.json and, with Upload, the termination message.
@@ -94,6 +104,9 @@ type Result struct {
 	KernelVersion string `json:"kernel_version,omitempty"`
 	BootTime      int64  `json:"btime,omitempty"`
 	Nice          *int   `json:"nice"` // nice the task process runs at; null when disabled or it could not be set
+	// Seconds the task waited for its artifacts and the download speed of them; absent without artifacts.
+	ArtifactWaitS *float64 `json:"artifact_wait_s,omitempty"`
+	ArtifactMBs   *float64 `json:"artifact_mb_s,omitempty"`
 }
 
 type termMessage struct {
@@ -155,6 +168,11 @@ func run(cfg Config, sigs <-chan os.Signal) int {
 	stopBG()
 	<-bgDone
 	collect(cfg)
+	if len(cfg.Artifacts) > 0 {
+		if err := fetch.Release(cfg.FetchDir, cfg.Task, cfg.Artifacts); err != nil {
+			log.Printf("release artifacts: %v", err)
+		}
+	}
 	if err := writeJSON(filepath.Join(cfg.Spool, "result.json"), res); err != nil {
 		log.Printf("result.json: %v", err)
 	}
@@ -224,6 +242,10 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 	}
 	if stopCtx.Err() != nil {
 		res.Cancelled, res.ExitCode, res.ErrorMsg = true, 128+int(syscall.SIGTERM), "cancelled"
+		return res
+	}
+
+	if len(cfg.Artifacts) > 0 && !awaitArtifacts(stopCtx, cfg, &res) {
 		return res
 	}
 
@@ -298,6 +320,32 @@ func execute(stopCtx context.Context, cfg Config) (res Result) {
 	res.OOMKills = oomKills() - oomBefore
 	res.ExitCode, res.ErrorMsg = exitStatus(waitErr, res, cfg.Timeout)
 	return res
+}
+
+// awaitArtifacts waits for the fetcher service to have the task's artifacts and records the wait in res. False
+// when the task cannot start: res then holds the result (-4, like any task that never finished, so the planner
+// retries it later).
+func awaitArtifacts(stopCtx context.Context, cfg Config, res *Result) bool {
+	stats, err := fetch.Await(stopCtx, cfg.FetchDir, cfg.Task, cfg.Artifacts, cfg.ArtifactTimeout, awaitPoll)
+	var failed *fetch.FailedError
+	var timeout *fetch.TimeoutError
+	switch {
+	case err == nil:
+		res.ArtifactWaitS, res.ArtifactMBs = &stats.WaitSeconds, nil
+		if stats.MBPerSec > 0 {
+			res.ArtifactMBs = &stats.MBPerSec
+		}
+		return true
+	case stopCtx.Err() != nil:
+		res.Cancelled, res.ExitCode, res.ErrorMsg = true, 128+int(syscall.SIGTERM), "cancelled"
+	case errors.As(err, &failed):
+		res.ExitCode, res.ErrorMsg = CodeNeverFinished, "ARTIFACT_FAILED: "+failed.Error()
+	case errors.As(err, &timeout):
+		res.ExitCode, res.ErrorMsg = CodeNeverFinished, "ARTIFACT_TIMEOUT: "+timeout.Error()
+	default:
+		res.ExitCode, res.ErrorMsg = CodeHarnessError, err.Error()
+	}
+	return false
 }
 
 // diedOfSIGTERM reports whether the process was killed by SIGTERM.

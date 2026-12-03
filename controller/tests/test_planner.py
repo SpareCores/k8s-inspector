@@ -501,6 +501,34 @@ def test_keeper_block_reasons_drop_tasks_and_skus(kube, keeper_skus):
     assert planned.sku == "s2" and "membench" not in planned.tasks and "lscpu" in planned.tasks
 
 
+def test_only_the_new_or_changed_subtask_is_due(kube, keeper_skus):
+    keeper_skus["oci"]["s1"] = {"stressnglongrun": ["x"]}
+    stored = {"s1": all_done(llm__phi_4=None, vllm__llama_8b={**done_meta("vllm__llama_8b"), "task_hash": "old"})}
+    (planned,) = plan(kube, auto_config(), stored)
+    assert list(planned.tasks) == ["llm__phi_4", "vllm__llama_8b"]
+
+
+def test_a_skipped_subtask_is_final_until_its_hash_changes(kube, keeper_skus):
+    keeper_skus["oci"]["s1"] = {"stressnglongrun": ["x"]}
+    stored = {
+        "s1": all_done(llm__phi_4=done_meta("llm__phi_4", code=-2), llm__gemma_2b=done_meta("llm__gemma_2b", code=3))
+    }
+    assert plan(kube, auto_config(), stored) == []
+
+
+def test_keeper_is_asked_with_group_names_and_blocks_a_group_for_all_its_subtasks(kube, monkeypatch):
+    asked = []
+
+    def answer(env, names):
+        asked.append(names)
+        return {"oci": {"s1": {"llm": ["KEEPER_MEMORY"]}}}
+
+    monkeypatch.setattr(keeper, "active_servers_block_reasons", answer)
+    (planned,) = plan(kube, auto_config(), {})
+    assert "llm" in asked[0] and "vllm" in asked[0] and not any("__" in n for n in asked[0])
+    assert "vllm__phi_4" in planned.tasks and not any(t.startswith("llm__") for t in planned.tasks)
+
+
 def test_keeper_gated_task_runs_only_when_keeper_allows_it(kube, keeper_skus):
     keeper_skus["oci"]["s1"] = {"stressnglongrun": ["KEEPER_NOT_ALLOWED"]}
     (planned,) = plan(kube, auto_config(), {}, dry_run=True)

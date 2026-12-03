@@ -97,6 +97,7 @@ class PodRole(StrEnum):
     STEP = "step"
     FLUSH = "flush"
     DBAAS = "dbaas"
+    SERVICE = "service"  # the artifact fetcher and the Pods that release artifacts of skipped subtasks
 
 
 class ExitCode(IntEnum):
@@ -104,6 +105,7 @@ class ExitCode(IntEnum):
 
     OK = 0
     HARNESS_ERROR = 256
+    SKIPPED = -2  # a subtask that did not run: skipped by its group's setup, a stop code or a failed setup
     NO_NODE = -1
     PRECHECK_FAILED = -3
     NEVER_FINISHED = -4
@@ -125,6 +127,26 @@ class Reason(StrEnum):
 
 
 # --------------------------------------------------------------------------- task catalogue
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """A file or repository a task needs on the node, downloaded by the fetcher service (HASHED)."""
+
+    id: str  # [a-z0-9_]+, names the artifact in the fetcher protocol
+    url: str | None = None  # https URL of one file
+    hf: str | None = None  # Hugging Face repository `<org>/<repo>`
+    revision: str | None = None  # Hugging Face revision
+
+
+@dataclass(frozen=True)
+class ServiceDef:
+    """A long-lived Pod next to the benchmarks (`services:` of the catalogue). Its image's ENTRYPOINT is the loop."""
+
+    name: str
+    image: str
+    digest: str | None = None
+    secrets: tuple[str, ...] = ()  # keys of Secret `inspector-secrets`
 
 
 @dataclass(frozen=True)
@@ -169,6 +191,13 @@ class TaskDef:
     keeper_gated: bool = False  # Keeper-allowlisted (stressnglongrun): only when named, never in a default selection
     spot: bool = True  # False: runs containing this task are on-demand (stressnglongrun)
     models_cache: bool = False  # mount the per-node model hostPath at /models (llm, vllm)
+    # Subtasks (tasks.md "Task groups"): a subtask is a task named `<group>__<sub>` that carries everything of its
+    # group's entry; the group itself is not a task.
+    group: str | None = None  # name of the group entry
+    position: int = 0  # index in the group's `subtasks` list: the order they run in
+    artifacts: tuple[Artifact, ...] = ()  # HASHED when set
+    stop_codes: tuple[int, ...] = ()  # an exit code of a subtask in here skips the rest of the group
+    setup: bool = False  # the group's setup task (`<group>__setup`), not schedulable
 
 
 @dataclass(frozen=True)
@@ -410,6 +439,8 @@ class TaskOutcome:
     timed_out: bool = False
     cancelled: bool = False
     oom_kills: int = 0
+    artifact_wait_s: float | None = None  # seconds the task waited for its artifacts (sc-run result.json)
+    artifact_mb_s: float | None = None  # download speed of its artifacts as the fetcher measured it
     nice: int | None = None  # nice the task ran at (sc-run result.json `nice`); None: disabled, not settable or unknown
     upload_complete: bool | None = None  # None: unknown (no termination message)
     missing_files: int = 0

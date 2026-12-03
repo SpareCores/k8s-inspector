@@ -4,11 +4,13 @@
 //	sc-run hold  [--install DIR] --heartbeat-dir DIR [--idle-timeout 45m]   anchor process
 //	sc-run exec  --task T --spool DIR --urls FILE [flags] -- CMD...         one task
 //	sc-run flush --task T --spool DIR --urls FILE                           re-upload the spool
+//	sc-run release --fetch-dir DIR --holder H --artifact JSON ...           release artifacts without running a task
 //	sc-run install DIR | ready DIR | heartbeat DIR                          helpers
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -22,6 +24,7 @@ import (
 	// benchmark images without ca-certificates, and its own image is FROM scratch.
 	_ "golang.org/x/crypto/x509roots/fallback"
 
+	"github.com/sparecores/k8s-inspector/internal/fetch"
 	"github.com/sparecores/k8s-inspector/internal/heartbeat"
 	"github.com/sparecores/k8s-inspector/internal/hold"
 	"github.com/sparecores/k8s-inspector/internal/task"
@@ -46,6 +49,8 @@ func main() {
 		os.Exit(runExec(args))
 	case "flush":
 		runFlush(args)
+	case "release":
+		runRelease(args)
 	case "install":
 		check(hold.Install(oneArg(args)))
 	case "ready":
@@ -75,7 +80,7 @@ func runHold(args []string) {
 func runExec(args []string) int {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
 	cfg := task.Config{}
-	var collect, rlimits stringList
+	var collect, rlimits, artifacts stringList
 	fs.StringVar(&cfg.Task, "task", "", "task name (prefix of its keys in urls.json)")
 	fs.StringVar(&cfg.Spool, "spool", "", "spool directory on the node")
 	fs.StringVar(&cfg.URLs, "urls", "", "presigned URL file (urls.json)")
@@ -90,10 +95,17 @@ func runExec(args []string) int {
 	fs.DurationVar(&cfg.UploadBudget, "upload-budget", 10*time.Minute, "final upload budget")
 	fs.DurationVar(&cfg.KillAfter, "kill-after", 5*time.Second, "SIGTERM to SIGKILL for the task")
 	fs.DurationVar(&cfg.Grace, "grace", 15*time.Second, "whole shutdown after SIGTERM (task, upload, manifest); below terminationGracePeriodSeconds")
+	fs.Var(&artifacts, "artifact", `artifact JSON {"id":..,"url":..|"hf":..} to wait for before the task (repeatable)`)
+	fs.StringVar(&cfg.FetchDir, "fetch-dir", "", "protocol directory of the fetcher service (with --artifact)")
+	fs.DurationVar(&cfg.ArtifactTimeout, "artifact-timeout", 2*time.Hour, "how long to wait for the artifacts")
 	mib := fs.Int64("multipart-mib", 32, "files above this size use UploadPart URLs (parts are at least 5 MiB)")
 	fs.StringVar(&cfg.TermLog, "termination-log", "/dev/termination-log", "termination message path")
 	check(fs.Parse(args))
 	cfg.Collect = collect
+	cfg.Artifacts = parseArtifacts(artifacts)
+	if len(cfg.Artifacts) > 0 && cfg.FetchDir == "" {
+		fatalf("exec: --artifact needs --fetch-dir")
+	}
 	cfg.Rlimits = rlimits
 	cfg.MultipartMin = *mib << 20
 	cfg.Cmd = fs.Args()
@@ -101,6 +113,33 @@ func runExec(args []string) int {
 		fatalf("exec: --task, --spool, --urls and a command after -- are required")
 	}
 	return task.Run(cfg)
+}
+
+func parseArtifacts(items []string) []fetch.Spec {
+	var specs []fetch.Spec
+	for _, item := range items {
+		var spec fetch.Spec
+		if err := json.Unmarshal([]byte(item), &spec); err != nil || spec.ID == "" {
+			fatalf("bad --artifact %q", item)
+		}
+		specs = append(specs, spec)
+	}
+	return specs
+}
+
+// runRelease releases the artifacts of a holder that never ran (a skipped subtask).
+func runRelease(args []string) {
+	fs := flag.NewFlagSet("release", flag.ExitOnError)
+	dir := fs.String("fetch-dir", "", "protocol directory of the fetcher service")
+	holder := fs.String("holder", "", "name of the holder (the task key)")
+	var artifacts stringList
+	fs.Var(&artifacts, "artifact", "artifact JSON (repeatable)")
+	check(fs.Parse(args))
+	specs := parseArtifacts(artifacts)
+	if *dir == "" || *holder == "" || len(specs) == 0 {
+		fatalf("release: --fetch-dir, --holder and --artifact are required")
+	}
+	check(fetch.Release(*dir, *holder, specs))
 }
 
 func runFlush(args []string) {

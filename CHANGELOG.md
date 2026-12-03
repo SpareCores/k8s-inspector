@@ -2,6 +2,17 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-03
+
+The llm and vllm tasks are split into one task per model (DEV-1269): `llm__<model>` and `vllm__<model>`, each with its own `schedule/` meta, result folder and task hash.
+
+- A spot interruption or a failure reruns only the models that did not finish; a new model runs alone. Results are the same models with the same commands and image digests as the monolithic runs.
+- Old `llm/` and `vllm/` folders in sc-inspector-data are converted into the per-model folders by a one-time migration (`migrated_from` in their meta.json); nothing reruns because of the split.
+- Models are no longer downloaded by the benchmark image but by a fetcher service Pod at idle CPU and disk priority, while earlier tasks run. llm no longer starts its own background download; its models are on the node when it starts. A task's `meta.json` has `artifact_wait_s` and `artifact_mb_s` (the wait for its models and the download speed).
+- vllm: the per-run budget (`BENCHMARK_VLLM_PER_RUN_BUDGET_SEC`) is computed once per attempt from the full model list by the setup step and given to every model, so tuning of a model benchmarked alone equals tuning in a full run. Before, the 2-hour budget was split over the models that were left.
+- Exit code 3 of a model (llm: the first token count failed; vllm: the stop ladder) skips the larger models (`-2`). The model keeps its partial rows and its exit code. A model that does not fit the node is `-2` with the reason from the setup.
+- Per-model timeouts replace the 90 minute (llm) and 3 hour (vllm) task timeouts.
+
 ## 2026-12-02
 
 The openssl task now records the version of the benchmarked OpenSSL (3.4.0, /opt/openssl) instead of the system OpenSSL. Since 2026-08-28 the recorded version was 3.0.13 although 3.4.0 was benchmarked; the affected sc-inspector-data meta.json files are corrected separately (no reruns).

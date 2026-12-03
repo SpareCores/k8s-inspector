@@ -37,7 +37,9 @@ Phases:
   Step Pod finished -> `pods.classify`, `storage.finish_task`, a `flush` Pod (max 2) while uploads are
   incomplete, then `status.json` per task (the commit point) and `status.tasks`. A reconcile with no step in
   flight deletes every step and flush Pod (`_delete_step_pods`), so the kubelet can free the images of finished
-  steps; the anchor stays. The containers of a step that cannot start their GPU runtime are recreated once
+  steps, except the last Pod of a group while the next step runs its image (`_retained_pod`); the anchor and the
+  service Pods (the artifact fetcher, `_ensure_fetcher`; deleted at Releasing) stay.
+  The containers of a step that cannot start their GPU runtime are recreated once
   without it (the others keep their results). Containers stuck pulling their image -> `-4 IMAGE_PULL_TIMEOUT`,
   or stuck in a waiting state that never resolves (bad image name, missing Secret key) -> `-4` with the waiting
   message (the others of the Pod keep their results). A
@@ -79,7 +81,7 @@ import queue
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from k8s_inspector import crd, keeper, launch, launch_attempts, planner, pods, render, spot, steps, tasks, variant
@@ -208,6 +210,7 @@ class _Node:
     disk_pressure: bool = False  # the kubelet rejects new Pods while it is set
     not_ready: bool = False  # the Node's Ready condition is Unknown or False
     lscpu_stdout: str | None = None  # raw output of the attempt's lscpu task, for `run.json`
+    plans: dict[str, steps.SetupPlan | str] = field(default_factory=dict)  # group -> its setup's plan, or why not
 
 
 @dataclass
@@ -1398,12 +1401,14 @@ class Runner(DbaasMixin):
         if not names:
             return False
         try:
-            blocked = self._keeper_cache.get(self._cfg().env, [t.name for t in tasks.all_tasks() if not t.dbaas])
+            blocked = self._keeper_cache.get(
+                self._cfg().env, tasks.parent_names([t.name for t in tasks.all_tasks() if not t.dbaas])
+            )
         except Exception:
             log.warning("run %s: cannot check its eligibility, Keeper is not reachable", run.name, exc_info=True)
             return False
         reasons = blocked.get(run.spec.vendor, {}).get(run.spec.sku)  # None: not ACTIVE
-        if reasons is not None and not all(name in reasons for name in names):
+        if reasons is not None and not all(name in reasons for name in tasks.parent_names(names)):
             return False
         self._delete_run_claims(run, live)
         if done or any(a.node for a in run.status.attempts):
@@ -1846,14 +1851,15 @@ class Runner(DbaasMixin):
             return self._watch_step(run, cfg, live, nd, draining)
         if draining:
             return self._attempt_lost(run, cfg, live, nd)  # the node goes away: no new step on it
-        self._delete_step_pods(live)  # no task is Running: every step Pod left is recorded (see the method)
         run = self._precheck(run, nd)
-        run = self._ladder_failures(run, nd)
+        run = self._group_results(run, nd)
         step = self._plan(run, nd, _step_index(run.status.current_step) + 1)
+        self._delete_step_pods(live, keep=self._retained_pod(live, step))
         if step is None:
             return self._to_releasing(run, cfg, live)
         if self._wait_for_disk(run, nd):
             return
+        self._ensure_fetcher(run, cfg, live, nd)
         self._start_step(run, cfg, live, nd, step)
 
     def _wait_for_disk(self, run: BenchmarkRun, nd: _Node) -> bool:
@@ -1898,7 +1904,13 @@ class Runner(DbaasMixin):
         return [t for t in wanted.values() if tasks.precheck(t, nd.facts) is None]
 
     def _finished(self, run: BenchmarkRun) -> dict[str, TaskOutcome]:
-        return {t.name: _outcome_of(t) for t in run.status.tasks if t.state == TaskState.DONE}
+        """Outcomes of the done tasks. A setup's outcome counts only in its own attempt: it is the verdict of one
+        node, and a new attempt runs the setup again."""
+        return {
+            t.name: _outcome_of(t)
+            for t in run.status.tasks
+            if t.state == TaskState.DONE and (t.attempt == run.status.attempt or not tasks.setup_of_key(t.name))
+        }
 
     def _plan(self, run: BenchmarkRun, nd: _Node, index: int) -> Step | None:
         """Step number `index` of the attempt given what is finished (none is in flight)."""
@@ -1911,7 +1923,8 @@ class Runner(DbaasMixin):
                 return step
         finished = self._finished(run)
         remaining = [t for t in self._selected(run) if not t.parallel and t.name not in finished]
-        return steps.next_step(remaining, finished, nd.facts, index=index, database=run.spec.database)
+        plans = {g: p for g, p in nd.plans.items() if isinstance(p, steps.SetupPlan)}
+        return steps.next_step(remaining, finished, nd.facts, index=index, database=run.spec.database, plans=plans)
 
     def _precheck(self, run: BenchmarkRun, nd: _Node) -> BenchmarkRun:
         """Tasks the node contradicts (GPU task, no GPU) end `-3`."""
@@ -1923,16 +1936,69 @@ class Runner(DbaasMixin):
                 results.append(_Result(task, task.name, ExitCode.PRECHECK_FAILED, reason))
         return self._record(run, nd, results)
 
-    def _ladder_failures(self, run: BenchmarkRun, nd: _Node) -> BenchmarkRun:
-        """A vLLM task whose every image failed its probe ends with the probes' errors."""
+    def _setup_plan(self, run: BenchmarkRun, nd: _Node, setup: TaskDef, finished: dict[str, TaskOutcome]):
+        """The plan the group's setup printed in this attempt (`SetupPlan`), or the reason it cannot be used
+        (text); None while the setup has not succeeded. Read from the stdout of the setup that succeeded, kept in
+        `nd` (a restarted controller reads it again)."""
+        image = steps.setup_image(setup, finished, nd.facts)
+        if image is None:
+            return None
+        if setup.group not in nd.plans:
+            raw = self.storage.read_bytes(object_key(crd.run_key(run), tasks.setup_key(setup, image), "stdout"))
+            try:
+                nd.plans[setup.group] = steps.parse_setup_plan(setup, raw or b"")
+            except ValueError as e:
+                nd.plans[setup.group] = f"setup {steps.image_label(image)}: {e}"
+        return nd.plans[setup.group]
+
+    def _group_results(self, run: BenchmarkRun, nd: _Node) -> BenchmarkRun:
+        """Subtasks that will not run, recorded without a Pod: after a subtask ended with a stop code of its group
+        the rest is skipped (`-2`); a group whose setup failed on every image ends `1` with the setup's errors;
+        a subtask the setup's plan skips ends `-2` with its reason. Skipped subtasks release their artifacts."""
         finished = self._finished(run)
-        results = []
-        for task in self._selected(run):
-            if task.images and task.name not in finished:
-                message = steps.vllm_ladder_failure(task, finished, nd.facts)
-                if message:
-                    results.append(_Result(task, task.name, 1, message))
-        return self._record(run, nd, results)
+        results: list[_Result] = []
+        for group in dict.fromkeys(t.group for t in self._selected(run) if t.group):
+            members = [t for t in self._selected(run) if t.group == group]
+            due = [t for t in members if t.name not in finished]
+            if not due:
+                continue
+            stopped = next(
+                (t for t in members if finished.get(t.name) and finished[t.name].exit_code in t.stop_codes), None
+            )
+            setup = tasks.get_setup(group)
+            plan = self._setup_plan(run, nd, setup, finished) if setup and not stopped else None
+            if stopped:
+                ended = {t.name: (ExitCode.SKIPPED, f"skipped: {stopped.name} failed") for t in due}
+            elif setup and (message := steps.setup_failure(setup, finished, nd.facts)):
+                ended = {t.name: (1, message) for t in due}
+            elif isinstance(plan, str):
+                ended = {t.name: (1, plan) for t in due}
+            elif plan:
+                ended = {
+                    t.name: (ExitCode.SKIPPED, f"skipped: {plan.skip[t.name]}") for t in due if t.name in plan.skip
+                }
+            else:
+                ended = {}
+            results += [_Result(t, t.name, *ended[t.name]) for t in due if t.name in ended]
+        run = self._record(run, nd, results)
+        for result in results:
+            if result.task and result.task.artifacts:
+                self._release_artifacts(run, nd, result.task)
+        return run
+
+    def _release_artifacts(self, run: BenchmarkRun, nd: _Node, task: TaskDef) -> None:
+        """A task that never ran holds its artifacts for ever: a Pod writes its release markers (fire and forget;
+        the name is deterministic, so a repeat is `AlreadyExists`)."""
+        live = self._live_pods(run)
+        pod = pods.render_release(
+            run,
+            run.status.attempt,
+            task,
+            self._cfg(),
+            node_name=nd.facts.node_name,
+            owner=self._anchor_owner(run, live),
+        )
+        self._create("pod", pod)
 
     def _start_step(
         self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node, step: Step, *, fallback: bool = False
@@ -2064,22 +2130,57 @@ class Runner(DbaasMixin):
         else:
             self._resign_if_due(run, cfg)
 
-    def _delete_step_pods(self, live: dict[str, dict]) -> None:
-        """Delete every step and flush Pod, so the kubelet can garbage-collect the images of the finished steps
-        (it keeps an image while any container, exited ones included, uses it). Only called while no task is
-        `Running`: the outcomes of the Pods' tasks are then in `status.tasks` and `status.json` is written, and
-        nothing reads a Pod after that. Idempotent: a Pod that is gone is ignored (`Kube.delete`), so it also
-        collects a Pod the controller did not get to delete before it stopped. Best effort: a failing delete is
-        logged and the next reconcile retries it, so it never blocks the next step. Pods of any other role (the
-        anchor, `dbaas`) stay."""
+    def _retained_pod(self, live: dict[str, dict], step: Step | None) -> str | None:
+        """The name of the finished step Pod of the group of `step` that is kept: the most recent one whose container
+        runs the image of the step's container (the setup or an earlier subtask of the group). An exited container
+        keeps its image from the kubelet's image garbage collection, so the next subtask need not pull it again;
+        the Pod is deleted with the first step of another group or image, or at the end of the group."""
+        if step is None or len(step.containers) != 1 or step.containers[0].task.group is None:
+            return None
+        container = step.containers[0]
+        kept = [
+            name
+            for name, pod in live.items()
+            if (_meta(pod).get("labels") or {}).get(pods.LABEL_ROLE) == PodRole.STEP
+            and (task := steps.task_of((_meta(pod).get("labels") or {}).get("inspector.sparecores.com/task", "")))
+            and task.group == container.task.group
+            and [c["image"] for c in pod["spec"]["containers"]] == [container.image]
+        ]
+        return max(kept, default=None)
+
+    def _delete_step_pods(self, live: dict[str, dict], keep: str | None = None) -> None:
+        """Delete every step and flush Pod but `keep` (`_retained_pod`), so the kubelet can garbage-collect the
+        images of the finished steps (it keeps an image while any container, exited ones included, uses it). Only
+        called while no task is `Running`: the outcomes of the Pods' tasks are then in `status.tasks` and
+        `status.json` is written, and nothing reads a Pod after that. Idempotent: a Pod that is gone is ignored
+        (`Kube.delete`), so it also collects a Pod the controller did not get to delete before it stopped. Best
+        effort: a failing delete is logged and the next reconcile retries it, so it never blocks the next step.
+        Pods of any other role (the anchor, `service`, `dbaas`) stay."""
         for name, pod in live.items():
-            if (_meta(pod).get("labels") or {}).get(pods.LABEL_ROLE) in (PodRole.STEP, PodRole.FLUSH):
+            if name != keep and (_meta(pod).get("labels") or {}).get(pods.LABEL_ROLE) in (PodRole.STEP, PodRole.FLUSH):
                 try:
                     self.kube.delete("pod", name)
                 except Exception:
                     log.warning(
                         "cannot delete the finished Pod %s, retrying on the next reconcile", name, exc_info=True
                     )
+
+    def _ensure_fetcher(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node) -> None:
+        """The fetcher service Pod of the attempt exists while a due task has artifacts: it is created with the first
+        step (so a big model downloads while the earlier tasks run), its FETCH_QUEUE holding every due artifact in
+        run order. A Pod that is gone is created again with what is still due."""
+        finished = self._finished(run)
+        due = [t for t in self._selected(run) if t.artifacts and t.name not in finished]
+        service = tasks.get_service("fetcher")
+        name = pods.service_pod_name(run.name, run.status.attempt, service)
+        if due and name not in live:
+            self._create(
+                "pod",
+                pods.render_service(
+                    run, run.status.attempt, service, steps.fetch_queue(due), cfg,
+                    node_name=nd.facts.node_name, owner=self._anchor_owner(run, live),
+                ),
+            )  # fmt: skip
 
     def _fail_running(self, run: BenchmarkRun, nd: _Node | None, live: dict[str, dict], message: str) -> None:
         """The tasks `Running` cannot be tied to a step: delete every Pod but the anchor, then end them 256."""
@@ -2167,8 +2268,8 @@ class Runner(DbaasMixin):
                 verdict = self.storage.salvage(key, c.key, plans)
                 if code == 0:
                     code, message = ExitCode.NEVER_FINISHED, Reason.OUTPUTS_LOST.value
-            if c.task.images and c.key == c.task.name and code != 0:  # the benchmark after a successful probe
-                message = f"benchmark failed on {steps.vllm_label(c.image)} after successful probe ({message or code})"
+            if c.task.images and not c.task.setup and code != 0:  # the subtask after a successful setup
+                message = f"benchmark failed on {steps.image_label(c.image)} after successful setup ({message or code})"
             results.append(_Result(c.task, c.key, code, message, outcome, verdict, c.image, pod_name))
         if stuck or retry:
             self.kube.delete("pod", pod_name)  # right before recording: nothing may flush from it before that
@@ -2294,6 +2395,9 @@ class Runner(DbaasMixin):
     # ----------------------------------------------------------------------- Releasing
 
     def _to_releasing(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict]) -> None:
+        for name, pod in live.items():  # services end with the benchmarks, whatever `hold_after` says
+            if (_meta(pod).get("labels") or {}).get(pods.LABEL_ROLE) == PodRole.SERVICE:
+                self.kube.delete("pod", name)
         now = self._now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
         def mutate(status: RunStatus) -> None:

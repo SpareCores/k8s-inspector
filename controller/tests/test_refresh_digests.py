@@ -25,12 +25,20 @@ tasks:
   - name: b
     image: nvidia/cuda:11.4
     command: run
+  - name: grp
+    image: ghcr.io/x/a:main
+    subtasks:
+      - {name: s, command: --x, artifacts: [{id: s, hf: o/r}]}
+services:
+  - name: fetcher
+    image: ghcr.io/x/f:main
 """
 DIGESTS = {
     "ghcr.io/x/a:main": "sha256:a",
     "ghcr.io/x/g:main": "sha256:g",
     "ghcr.io/x/c:main": "sha256:c",
     "nvidia/cuda:11.4": "sha256:n",
+    "ghcr.io/x/f:main": "sha256:f",
 }
 
 
@@ -55,6 +63,8 @@ def test_rewrite_sets_digests_keeps_the_rest_and_is_idempotent():
         in out
     )
     assert "    image: nvidia/cuda:11.4\n    digest: sha256:n\n" in out
+    assert "    image: ghcr.io/x/f:main\n    digest: sha256:f\n" in out  # a service gets its digest too
+    assert "subtasks:\n      - {name: s, command: --x, artifacts: [{id: s, hf: o/r}]}\n" in out
     assert "sha256:old" not in out
     assert refresh.rewrite(out, DIGESTS) == out
 

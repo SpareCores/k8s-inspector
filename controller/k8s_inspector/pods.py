@@ -26,12 +26,13 @@ from k8s_inspector.model import (
     OwnerRef,
     PodRole,
     Reason,
+    ServiceDef,
     Step,
     StepContainer,
     TaskDef,
     TaskOutcome,
 )
-from k8s_inspector.steps import VLLM_PROBE_TIMEOUT
+from k8s_inspector.tasks import artifact_specs, get_setup
 
 NODEPOOL_LABEL = "karpenter.sh/nodepool"
 VENDOR_LABEL = "scarpenter.sparecores.com/vendor"
@@ -59,6 +60,8 @@ DEFAULT_GRACE_SECONDS = 30  # Kubernetes' terminationGracePeriodSeconds when the
 STEP_SLACK = timedelta(minutes=5)
 STEP_VERSION = timedelta(minutes=1)
 STEP_UPLOAD = timedelta(minutes=10)
+ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (sc-run exec --artifact-timeout)
+FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
 BOOTSTRAP_WAIT_SECONDS = 3600  # the bootstrap of a DBaaS run waits this long for the database to accept connections
 BOOTSTRAP_SECONDS = BOOTSTRAP_WAIT_SECONDS + 900  # ... and its Pod has 15 more minutes
@@ -285,32 +288,38 @@ def render_anchor(
     }
 
 
-def _step_budget(longest: timedelta, cfg: Config) -> timedelta:
+def _step_budget(longest: timedelta, cfg: Config, *, artifacts: bool = False) -> timedelta:
     """Image pull (`deadlines.image_pull_minutes`) + version 1 min + the longest container timeout + upload
-    10 min + slack 5 min."""
+    10 min + slack 5 min, and `ARTIFACT_WAIT` for a step that waits for artifacts."""
     pull = timedelta(minutes=cfg.settings.deadlines.image_pull_minutes)
-    return pull + STEP_VERSION + longest + STEP_UPLOAD + STEP_SLACK
+    return pull + STEP_VERSION + longest + STEP_UPLOAD + STEP_SLACK + (ARTIFACT_WAIT if artifacts else timedelta(0))
 
 
 def step_deadline_seconds(step: Step, cfg: Config) -> int:
     """`activeDeadlineSeconds` of a step (a 40 min task: 4260 s with a 15 min pull)."""
     longest = max(container_timeout(c) for c in step.containers)
-    return int(_step_budget(longest, cfg).total_seconds())
+    return int(_step_budget(longest, cfg, artifacts=any(c.task.artifacts for c in step.containers)).total_seconds())
 
 
 def anchor_deadline_seconds(
     selected: Sequence[TaskDef], cfg: Config, hold_after: timedelta = timedelta(0), *, database: bool = False
 ) -> int:
-    """The anchor's `activeDeadlineSeconds`: the budgets of the probe step and of every serial task (one probe
-    step per vLLM image besides), two flush Pods for each of them, `hold_after` and 1 h (objects.md). A DBaaS run
+    """The anchor's `activeDeadlineSeconds`: the budgets of the probe step and of every serial task (one setup
+    step per ladder image of each group besides), two flush Pods for each of them, `hold_after` and 1 h
+    (objects.md). `selected` holds the due subtasks. A DBaaS run
     (`database`) has no probe step; the anchor also waits for the database to be created and bootstrapped."""
-    longest = [] if database else [max((t.timeout for t in selected if t.parallel), default=STEP_SLACK)]
+    budgets = (
+        [] if database else [_step_budget(max((t.timeout for t in selected if t.parallel), default=STEP_SLACK), cfg)]
+    )
     for task in selected:
         if not task.parallel:
-            longest += [task.timeout, *[VLLM_PROBE_TIMEOUT for _ in task.images]]
+            budgets.append(_step_budget(task.timeout, cfg, artifacts=bool(task.artifacts)))
+    for group in dict.fromkeys(t.group for t in selected if t.group):
+        if setup := get_setup(group):
+            budgets += [_step_budget(setup.timeout, cfg)] * max(1, len(setup.images))
     flushes = timedelta(seconds=FLUSH_DEADLINE_SECONDS * FLUSH_STEPS)
     wait = timedelta(minutes=cfg.settings.dbaas.create_minutes, seconds=BOOTSTRAP_SECONDS) if database else timedelta(0)
-    total = sum((_step_budget(t, cfg) + flushes for t in longest), hold_after + ANCHOR_EXTRA + wait)
+    total = sum((b + flushes for b in budgets), hold_after + ANCHOR_EXTRA + wait)
     return int(total.total_seconds())
 
 
@@ -406,6 +415,10 @@ def _step_container(
         command += ["--version-cmd", _version_cmd(task)]
     for spec in task.collect:
         command += ["--collect", spec]
+    if task.artifacts:
+        command += ["--fetch-dir", FETCH_DIR, "--artifact-timeout", _duration(ARTIFACT_WAIT)]
+        for artifact in artifact_specs(task):
+            command += ["--artifact", json.dumps(artifact, separators=(",", ":"))]
     if "db_rlimits" in task.privileges:
         for rlimit in DB_RLIMITS:
             command += ["--rlimit", rlimit]
@@ -586,6 +599,123 @@ def render_flush_step(
             "tolerations": [{"operator": "Exists"}],
             "containers": containers,
             "volumes": _volumes(run, Step(step.index, step.name, ())),
+        },
+    }
+
+
+def service_pod_name(run_name: str, attempt: int, service: ServiceDef) -> str:
+    """`<run name>-a<attempt>-svc-<service>`."""
+    return f"{anchor_name(run_name, attempt)}-svc-{service.name}"
+
+
+def release_pod_name(run_name: str, attempt: int, key: str) -> str:
+    """`<run name>-a<attempt>-release-<task key>`."""
+    return f"{anchor_name(run_name, attempt)}-release-{container_name(key)}"
+
+
+def service_image(service: ServiceDef) -> str:
+    """`<image>@<digest>`; `ValueError` while the catalogue has no digest for it."""
+    if service.digest is None:
+        raise ValueError(f"service {service.name}: no digest for image {service.image}")
+    return f"{service.image}@{service.digest}"
+
+
+def _models_volume() -> dict:
+    return {"name": "models", "hostPath": {"path": MODELS_DIR, "type": "DirectoryOrCreate"}}
+
+
+def render_service(
+    run: BenchmarkRun,
+    attempt: int,
+    service: ServiceDef,
+    queue: list[dict],
+    cfg: Config,
+    *,
+    node_name: str,
+    owner: OwnerRef,
+) -> dict:
+    """The Pod of a service (role `service`): a long-lived Pod of the attempt on the anchor's node, owned by the
+    anchor, deleted when the run moves to Releasing. `restartPolicy: Always`, the node's `/models` hostPath at
+    /models, the Secret keys of `service.secrets` and `FETCH_QUEUE` (the ordered `steps.fetch_queue` JSON, the
+    controller cannot write the hostPath itself). No `command`: the image's ENTRYPOINT is the loop and runs it at
+    idle CPU and disk priority (`chrt --idle`, `ionice -c3`). CPU request 1m, so it takes nothing of the
+    benchmark's share."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": service_pod_name(run.name, attempt, service),
+            "namespace": cfg.env.namespace,
+            "labels": labels(run, PodRole.SERVICE, attempt, service.name),
+            "ownerReferences": _owner_refs(owner),
+        },
+        "spec": {
+            "nodeName": node_name,
+            "restartPolicy": "Always",
+            "hostNetwork": True,
+            "dnsPolicy": "Default",
+            "automountServiceAccountToken": False,
+            "enableServiceLinks": False,
+            "tolerations": [{"operator": "Exists"}],
+            "containers": [
+                {
+                    "name": service.name,
+                    "image": service_image(service),
+                    "env": [
+                        {"name": "FETCH_QUEUE", "value": json.dumps(queue, separators=(",", ":"))},
+                        {"name": "FETCH_ATTEMPT", "value": anchor_name(run.name, attempt)},
+                        *[
+                            {
+                                "name": SECRET_ENV[key],
+                                "valueFrom": {"secretKeyRef": {"name": SECRETS_NAME, "key": key}},
+                            }
+                            for key in service.secrets
+                        ],
+                    ],
+                    "resources": {"requests": {"cpu": "1m", "memory": "0"}},
+                    "volumeMounts": [{"name": "models", "mountPath": "/models"}],
+                }
+            ],
+            "volumes": [_models_volume()],
+        },
+    }
+
+
+def render_release(
+    run: BenchmarkRun, attempt: int, task: TaskDef, cfg: Config, *, node_name: str, owner: OwnerRef
+) -> dict:
+    """A short Pod (role `service`, sc-run image) that releases the artifacts of a task that was skipped, so the
+    fetcher can delete them: `sc-run release --fetch-dir /models/.fetch --holder <key> --artifact ...`."""
+    args = ["release", "--fetch-dir", FETCH_DIR, "--holder", task.name]
+    for artifact in artifact_specs(task):
+        args += ["--artifact", json.dumps(artifact, separators=(",", ":"))]
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": release_pod_name(run.name, attempt, task.name),
+            "namespace": cfg.env.namespace,
+            "labels": labels(run, PodRole.SERVICE, attempt, "release"),
+            "ownerReferences": _owner_refs(owner),
+        },
+        "spec": {
+            "nodeName": node_name,
+            "restartPolicy": "Never",
+            "hostNetwork": True,
+            "dnsPolicy": "Default",
+            "automountServiceAccountToken": False,
+            "enableServiceLinks": False,
+            "tolerations": [{"operator": "Exists"}],
+            "containers": [
+                {
+                    "name": "release",
+                    "image": cfg.env.sc_run_image,
+                    "args": args,
+                    "resources": {"requests": {"cpu": "1m", "memory": "0"}},
+                    "volumeMounts": [{"name": "models", "mountPath": "/models"}],
+                }
+            ],
+            "volumes": [_models_volume()],
         },
     }
 
@@ -837,6 +967,8 @@ def outcome_from_message(key: str, msg: dict, container: StepContainer, pod_reas
         cancelled=bool(msg.get("cancelled")),
         oom_kills=int(msg.get("oom_kills", 0)),
         nice=msg.get("nice"),
+        artifact_wait_s=msg.get("artifact_wait_s"),
+        artifact_mb_s=msg.get("artifact_mb_s"),
         upload_complete=msg.get("upload_complete"),
         missing_files=int(msg.get("missing", 0)),
     )
@@ -882,7 +1014,8 @@ def classify(pod: dict, containers: Sequence[StepContainer]) -> dict[str, TaskOu
 
     Source order, per container (exit-codes.md):
     1. the termination message (JSON written by sc-run, see `internal/task`: `task, exit_code, error_msg,
-       timed_out, cancelled, oom_kills, start, end, version, kernel_version, btime, nice, upload_complete,
+       timed_out, cancelled, oom_kills, start, end, version, kernel_version, btime, nice, artifact_wait_s,
+       artifact_mb_s, upload_complete,
        missing`) -> `from_sc_run=True`; `timed_out` -> exit -6 with `Execution timed out after <N>s`;
        `oom_kills > 0` and non-zero exit -> 137 + `OOMKilled`; `cancelled` -> -4 `CANCELLED`.
     2. no message: container state `OOMKilled` -> 137 `OOMKilled`; `StartError`/`CreateContainerError`/

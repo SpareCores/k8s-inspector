@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from k8s_inspector import steps
+from k8s_inspector import steps, tasks
 from k8s_inspector.model import NodeFacts, TaskDef, TaskOutcome
 
 GPU, CPU, AVX2 = (f"ghcr.io/sparecores/benchmark-vllm-{n}:main" for n in ("gpu", "cpu", "cpu-avx2"))
@@ -33,9 +33,6 @@ def facts(**kw) -> NodeFacts:
 
 def outcome(key, code=0, **kw) -> TaskOutcome:
     return TaskOutcome(key=key, exit_code=code, **kw)
-
-
-VLLM = task("vllm", 14, image="|".join((GPU, CPU, AVX2)), images=(GPU, CPU, AVX2), memory_cap=0.85)
 
 
 def test_probe_step():
@@ -83,69 +80,100 @@ def test_nvbandwidth_buffer(vram, buffer):
     assert s.containers[0].command == f"nvbandwidth -j -b {buffer}"
 
 
-def test_vllm_ladder_on_gpu_node():
+SETUP = tasks.get_setup("vllm")
+SMOL, QWEN = tasks.get_task("vllm__smol_135m"), tasks.get_task("vllm__qwen_0_5b")
+PROBE_GPU, PROBE_CPU, PROBE_AVX2 = (f"vllm-probe-benchmark-vllm-{n}" for n in ("gpu", "cpu", "cpu-avx2"))
+
+
+def test_vllm_setup_ladder_on_gpu_node():
     f = facts(has_nvidia_gpu=True, gpu_compute_cap=(8, 0))
-    s = steps.next_step([VLLM], {}, f, index=3)
+    s = steps.next_step([SMOL, QWEN], {}, f, index=3)
     c = s.containers[0]
-    assert (s.name, c.key, c.command, s.gpu_runtime) == (
-        "03-vllm-probe-benchmark-vllm-gpu",
-        "vllm-probe-benchmark-vllm-gpu",
-        "--probe-only",
-        True,
-    )
-    assert c.timeout == timedelta(minutes=18)
+    assert (s.name, c.key, c.command, s.gpu_runtime) == (f"03-{PROBE_GPU}", PROBE_GPU, None, True)
+    assert c.task is SETUP and c.task.command == "--probe-only --plan-only"
+    assert c.task.timeout == timedelta(minutes=18)
     assert c.image == f"{GPU}@sha256:d"
     assert dict(c.env) == {"BENCHMARK_VLLM_MODE": "gpu"}
 
-    finished = {"vllm-probe-benchmark-vllm-gpu": outcome("x", 1, error_msg="no gpu")}
-    s = steps.next_step([VLLM], finished, f, index=4)
-    assert s.containers[0].key == "vllm-probe-benchmark-vllm-cpu"
+    finished = {PROBE_GPU: outcome("x", 1, error_msg="no gpu")}
+    s = steps.next_step([SMOL, QWEN], finished, f, index=4)
+    assert s.containers[0].key == PROBE_CPU
     assert not s.gpu_runtime and dict(s.containers[0].env) == {"BENCHMARK_VLLM_MODE": "cpu"}
 
-    finished["vllm-probe-benchmark-vllm-cpu"] = outcome("x", 0)
-    s = steps.next_step([VLLM], finished, f, index=5)
+    finished[PROBE_CPU] = outcome("x", 0)
+    plans = {"vllm": steps.SetupPlan(env=(("BENCHMARK_VLLM_PER_RUN_BUDGET_SEC", "300"),))}
+    s = steps.next_step([SMOL, QWEN], finished, f, index=5, plans=plans)
     c = s.containers[0]
-    assert (s.name, c.key, c.command, c.image) == ("05-vllm", "vllm", None, f"{CPU}@sha256:d")
-    assert c.task is VLLM and c.timeout is None
+    assert (s.name, c.key, c.command, c.image) == ("05-vllm--smol-135m", "vllm__smol_135m", None, f"{CPU}@sha256:d")
+    assert c.task is SMOL and c.timeout is None
+    assert dict(c.env) == {"BENCHMARK_VLLM_MODE": "cpu", "BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": "300"}
 
 
-def test_vllm_gpu_rung_success_runs_gpu_benchmark():
+def test_vllm_subtasks_run_in_list_order():
+    finished = {PROBE_CPU: outcome("x")}
+    s = steps.next_step([QWEN, SMOL], finished, facts(), index=3)
+    assert s.containers[0].key == "vllm__smol_135m"
+    s = steps.next_step([QWEN], {**finished, "vllm__smol_135m": outcome("x")}, facts(), index=4)
+    assert s.containers[0].key == "vllm__qwen_0_5b"
+
+
+def test_vllm_gpu_rung_success_runs_gpu_subtask():
     f = facts(has_nvidia_gpu=True, gpu_compute_cap=(9, 0))
-    s = steps.next_step([VLLM], {"vllm-probe-benchmark-vllm-gpu": outcome("x")}, f, index=3)
-    assert s.gpu_runtime and s.containers[0].key == "vllm" and s.containers[0].image.startswith(GPU)
+    s = steps.next_step([SMOL], {PROBE_GPU: outcome("x")}, f, index=3)
+    assert s.gpu_runtime and s.containers[0].key == "vllm__smol_135m" and s.containers[0].image.startswith(GPU)
 
 
 @pytest.mark.parametrize("f", [facts(), facts(has_nvidia_gpu=True, gpu_compute_cap=(7, 5))])
 def test_vllm_skips_gpu_image(f):
-    assert steps.next_step([VLLM], {}, f, index=3).containers[0].key == "vllm-probe-benchmark-vllm-cpu"
+    assert steps.next_step([SMOL], {}, f, index=3).containers[0].key == PROBE_CPU
 
 
 def test_vllm_unknown_compute_cap_tries_gpu_image():
     f = facts(has_nvidia_gpu=True)
-    assert steps.next_step([VLLM], {}, f, index=3).containers[0].key == "vllm-probe-benchmark-vllm-gpu"
+    assert steps.next_step([SMOL], {}, f, index=3).containers[0].key == PROBE_GPU
 
 
 def test_vllm_avx2_skipped_on_arm():
     f = facts(arch="arm64")
-    finished = {"vllm-probe-benchmark-vllm-cpu": outcome("x", 1, error_msg="boom")}
-    assert steps.next_step([VLLM], finished, f, index=3) is None
-    assert steps.vllm_ladder_failure(VLLM, finished, f) == "probe benchmark-vllm-cpu: boom"
+    finished = {PROBE_CPU: outcome("x", 1, error_msg="boom")}
+    assert steps.next_step([SMOL], finished, f, index=3) is None
+    assert steps.setup_failure(SETUP, finished, f) == "setup benchmark-vllm-cpu: boom"
 
 
-def test_vllm_ladder_failure_is_skipped_not_blocking():
+def test_setup_failure_is_skipped_not_blocking():
     f = facts()
-    finished = {
-        "vllm-probe-benchmark-vllm-cpu": outcome("x", 1, error_msg="a"),
-        "vllm-probe-benchmark-vllm-cpu-avx2": outcome("x", 2),
-    }
+    finished = {PROBE_CPU: outcome("x", 1, error_msg="a"), PROBE_AVX2: outcome("x", 2)}
     assert (
-        steps.vllm_ladder_failure(VLLM, finished, f)
-        == "probe benchmark-vllm-cpu: a; probe benchmark-vllm-cpu-avx2: exit_code=2"
+        steps.setup_failure(SETUP, finished, f)
+        == "setup benchmark-vllm-cpu: a; setup benchmark-vllm-cpu-avx2: exit_code=2"
     )
     ffmpeg = task("ffmpeg", 15)
-    s = steps.next_step([VLLM, ffmpeg], finished, f, index=6)
+    s = steps.next_step([SMOL, ffmpeg], finished, f, index=6)
     assert s.containers[0].key == "ffmpeg"
-    assert steps.vllm_ladder_failure(VLLM, {}, f) is None
+    assert steps.setup_failure(SETUP, {}, f) is None
+    assert steps.setup_failure(SETUP, {PROBE_CPU: outcome("x")}, f) is None
+
+
+def test_parse_setup_plan_takes_the_last_json_line_and_maps_models_to_subtasks():
+    out = b'log\n{"not": "the plan"}\n{"env": {"BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": 300}, "skip": '
+    out += b'{"meta-llama/Llama-3.1-8B-Instruct": "no fit", "unknown/model": "x"}}\n'
+    plan = steps.parse_setup_plan(SETUP, out)
+    assert plan.env == (("BENCHMARK_VLLM_PER_RUN_BUDGET_SEC", "300"),)
+    assert plan.skip == {"vllm__llama_8b": "no fit"}
+    with pytest.raises(ValueError, match="no plan"):
+        steps.parse_setup_plan(SETUP, b"just logs\n")
+
+
+def test_fetch_queue_lists_artifacts_in_run_order():
+    llm = [tasks.get_task("llm__gemma_2b"), tasks.get_task("llm__smollm_135m")]
+    queue = steps.fetch_queue([*llm, SMOL])
+    assert [(q["seq"], q["holder"]) for q in queue] == [
+        (1, "llm__smollm_135m"),
+        (2, "llm__gemma_2b"),
+        (3, "vllm__smol_135m"),
+    ]
+    assert queue[0]["artifact"]["id"] == "smollm_135m" and queue[0]["artifact"]["url"].endswith(".gguf")
+    assert queue[2]["artifact"] == {"id": "smol_135m", "hf": "HuggingFaceTB/SmolLM2-135M-Instruct"}
 
 
 def test_retry_without_gpu():
@@ -176,21 +204,20 @@ def test_retry_without_gpu_on_any_start_failure():
 
 def test_vllm_gpu_image_is_not_retried_without_the_runtime():
     f = facts(has_nvidia_gpu=True, gpu_compute_cap=(8, 0))
-    probe = steps.next_step([VLLM], {}, f, index=3)
+    probe = steps.next_step([SMOL], {}, f, index=3)
     assert probe.gpu_runtime
     key = probe.containers[0].key
     assert steps.retry_without_gpu(probe, {key: outcome(key, 256, container_start_error=True)}) is None
 
 
-def test_vllm_label_ignores_tag_and_digest():
-    assert steps.vllm_label("ghcr.io/sparecores/benchmark-vllm-gpu@sha256:abc") == "benchmark-vllm-gpu"
-    assert steps.vllm_label(GPU) == "benchmark-vllm-gpu"
+def test_image_label_ignores_tag_and_digest():
+    assert steps.image_label("ghcr.io/sparecores/benchmark-vllm-gpu@sha256:abc") == "benchmark-vllm-gpu"
+    assert steps.image_label(GPU) == "benchmark-vllm-gpu"
 
 
-def test_step_survives_the_status_round_trip(monkeypatch):
-    monkeypatch.setattr(steps, "all_tasks", lambda: [VLLM])
+def test_step_survives_the_status_round_trip():
     f = facts(has_nvidia_gpu=True, gpu_compute_cap=(8, 0))
-    original = steps.next_step([VLLM], {}, f, index=3)
+    original = steps.next_step([SMOL], {}, f, index=3)
     restored = steps.from_status(steps.to_status(original))
     assert restored is not None and restored.name == original.name and restored.gpu_runtime
     c, o = restored.containers[0], original.containers[0]
