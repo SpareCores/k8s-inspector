@@ -1141,13 +1141,23 @@ def test_a_gpu_run_gets_the_long_registration_limit_even_on_kvm(h, monkeypatch):
     assert _run_ends_after(h, 2)
 
 
-def test_keeper_being_down_gives_the_normal_limits(h, monkeypatch):
+def test_keeper_being_down_gives_the_bare_metal_limits(h, monkeypatch):
     def down(env, vendor, sku):
         raise RuntimeError("keeper down")
 
     monkeypatch.setattr(keeper, "server_facts", down)
-    _boot_run(h, sku="BM.Standard3.64")
-    assert _run_ends_after(h, 10)
+    _boot_run(h)
+    assert not _run_ends_after(h, 13)
+    assert _run_ends_after(h, 2)
+
+
+def test_keeper_is_not_asked_while_no_claim_is_coming_up(h, monkeypatch):
+    asks = []
+    monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: asks.append(sku))
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"])
+    h.runner.reconcile(h.name)  # no claim yet
+    assert asks == []
 
 
 def _registered_run(h, minutes, sku=None, labels=None, **spec):

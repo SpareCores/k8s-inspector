@@ -1427,9 +1427,15 @@ class Runner(DbaasMixin):
         failure, and is forgotten. The NodeClaim is deleted once a limit has passed. While a limit is running, the
         run is queued again for the moment it expires."""
         deadlines = cfg.settings.deadlines
-        # Keeper's facts are cached per SKU; unknown hypervisor or Keeper unreachable: not bare metal
-        facts = self._keeper_cost_data(run)[0] if run.spec.database is None else {}
-        bare_metal = facts.get("hypervisor") == BARE_METAL
+        coming_up = [
+            c for c in claims if _is_true(c, "Launched") and not _is_true(c, "Initialized") and not _reclaimed(c)
+        ]
+        bare_metal = False
+        if coming_up and run.spec.database is None:
+            # Keeper's facts are cached per SKU, a failed ask is not: with no facts at all (Keeper unreachable) the
+            # node may be bare metal, so it gets the long limits; a known server with an empty hypervisor does not
+            facts = self._keeper_cost_data(run)[0]
+            bare_metal = not facts or facts.get("hypervisor") == BARE_METAL
         gpu = self._is_gpu(run, claims)
         # GPU nodes need extra time for driver/GPU readiness, so they get the long registration limit too
         long_registration = bare_metal or gpu
@@ -1443,9 +1449,6 @@ class Runner(DbaasMixin):
         else:
             ready = timedelta(minutes=deadlines.ready_minutes)
         now = self._now()
-        coming_up = [
-            c for c in claims if _is_true(c, "Launched") and not _is_true(c, "Initialized") and not _reclaimed(c)
-        ]
         remembered, reclaims = self._remember_uninitialized(run, coming_up, claims)
         alive = {_meta(c)["name"] for c in coming_up if not _meta(c).get("deletionTimestamp")}
         gone = sorted(remembered.keys() - alive)  # spot claims were dropped from `remembered` already

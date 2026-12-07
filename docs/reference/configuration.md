@@ -93,8 +93,9 @@ the run as `BOOT_FAILURE`. `anchorReadyMinutes` bounds the time from the node be
 scheduled) to the anchor Pod being Ready (an image pull, a probe, a leftover taint); a miss ends the run as the temporary
 `ANCHOR_FAILED` ([launch retries](../explanation/launch-retries.md#a-node-that-does-not-come-up)).
 
-<a id="deadlines"></a>The class of a SKU picks the limits. A SKU is bare metal when Keeper's `hypervisor` of it is "Bare metal" (an unknown
-hypervisor, or Keeper being unreachable, counts as not bare metal). A GPU SKU is one with a GPU task in the run or
+<a id="deadlines"></a>The class of a SKU picks the limits. A SKU is bare metal when Keeper's `hypervisor` of it is "Bare metal" (a known server
+with an empty hypervisor is not; when Keeper cannot be reached or does not know the SKU, a node that is coming up gets
+the bare-metal limits, so a healthy bare-metal node is not killed by an outage). A GPU SKU is one with a GPU task in the run or
 accelerator labels (`scarpenter.sparecores.com/accelerator-count`, `accelerator-manufacturer`) on its NodeClaim. GPU
 nodes get the bare-metal registration limit as their own rule (they need extra time for driver and GPU readiness)
 and `readyMinutesGpu`, even when they are also bare metal.

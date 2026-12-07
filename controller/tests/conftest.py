@@ -16,4 +16,4 @@ def no_keeper_cost_data(monkeypatch):
     from k8s_inspector import keeper
 
     monkeypatch.setattr(keeper, "ondemand_prices", lambda env, vendor, sku: {})
-    monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: None)
+    monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: {"hypervisor": "KVM"})
