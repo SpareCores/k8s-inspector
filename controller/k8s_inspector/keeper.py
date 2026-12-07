@@ -120,10 +120,10 @@ def region_ids(env: EnvConfig, vendor: str) -> dict[str, str]:
 
 
 def server_facts(env: EnvConfig, vendor: str, sku: str) -> dict | None:
-    """`family`, `series`, `cpu_arch`, `gpu_count`, `vcpus` and `memory_gib` of a server, from Keeper's
-    `/v2/server/<vendor>/<sku>` fields `family`, `series`, `cpu_architecture`, `accelerator_count`, `vcpus` and
-    `memory_amount` (MiB, converted to GiB). A field Keeper lacks is None. None when Keeper does not know the SKU;
-    `RuntimeError` when it cannot be reached."""
+    """`family`, `series`, `cpu_arch`, `gpu_count`, `vcpus`, `memory_gib` and `hypervisor` of a server, from
+    Keeper's `/v2/server/<vendor>/<sku>` fields `family`, `series`, `cpu_architecture`, `accelerator_count`, `vcpus`,
+    `memory_amount` (MiB, converted to GiB) and `hypervisor` ("Bare metal", "KVM", ...; empty is None). A field
+    Keeper lacks is None. None when Keeper does not know the SKU; `RuntimeError` when it cannot be reached."""
     data = _get(
         f"{_base(env)}/v2/server/{urllib.parse.quote(vendor, safe='')}/{urllib.parse.quote(sku, safe='')}",
         _read_key(env),
@@ -142,6 +142,7 @@ def _facts(data: dict) -> dict:
         "gpu_count": int(count) if count is not None else None,
         "vcpus": data.get("vcpus"),
         "memory_gib": memory_mib / 1024 if memory_mib is not None else None,
+        "hypervisor": data.get("hypervisor") or None,
     }
 
 
