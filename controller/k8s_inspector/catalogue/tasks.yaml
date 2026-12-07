@@ -41,7 +41,7 @@ tasks:
   # ------------------------------------------------------------------------- probe step (parallel, priority 0)
   - name: dmidecode
     image: ghcr.io/sparecores/dmidecode:main
-    digest: sha256:2068f32ccf719877f616a598c13fe541148cc56f94a26fad5f97aef9404d95d3
+    digest: sha256:9d469f9ffaff88b5d387a37f812dba4bec881018b06271b1e10c07ef506a6ff2
     command: dmidecode
     version_command: dmidecode --version
     timeout: 5m
@@ -51,7 +51,7 @@ tasks:
 
   - name: lshw
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: lshw -json
     version_command: lshw -version
     timeout: 5m
@@ -60,7 +60,7 @@ tasks:
 
   - name: lscpu
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: bash -c 'lscpu -JB | jq'
     version_command: |-
       bash -c "lscpu --version | awk '{print $4}'"
@@ -70,7 +70,7 @@ tasks:
 
   - name: lstopo
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: lstopo --of xml
     version_command: lstopo --version
     timeout: 30s
@@ -80,7 +80,7 @@ tasks:
 
   - name: virtualization
     image: ghcr.io/sparecores/virtualization:main
-    digest: sha256:2b4869534e3340ca3315af351edc2acce4a47c71cdfe1c515c3229b1f03a092e
+    digest: sha256:db385526a667a0c8ecb4818d79177f88f0ec172ac0088438ed5b9d4fafb7f358
     command: /usr/local/bin/check_virt.sh
     timeout: 5m
     priority: 0
@@ -115,7 +115,7 @@ tasks:
   # ------------------------------------------------------------------------- serial hardware listings (priority 0)
   - name: lsblk
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: lsblk -O -Jdb
     version_command: lsblk -V
     timeout: 1m
@@ -123,7 +123,7 @@ tasks:
 
   - name: lsblk_discard
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: lsblk -DJdb
     version_command: lsblk -V
     timeout: 1m
@@ -131,7 +131,7 @@ tasks:
 
   - name: lsblk_topo
     image: ghcr.io/sparecores/hwinfo:main
-    digest: sha256:efb0a027b8972ee134ad24858d8b243c21f3a3cfa234e41e77bbb456f1aa351c
+    digest: sha256:3216dd53df3b7d9ac333d9fe5263d5582a6fe16b61bf57fc7237b1d15688915b
     command: lsblk -tJdb
     version_command: lsblk -V
     timeout: 1m
@@ -142,7 +142,7 @@ tasks:
   # its own local Postgres server. Eligibility (memory, SKU) is Keeper's. The server log is collected as postgres.log.
   - name: pgbench_postgres_ro_durable
     image: ghcr.io/sparecores/benchmark-pgbench-postgres:main
-    digest: sha256:8be2f14b8b46f2f042366d12cfc68c2e24fd9de5975d95431e65f8334b442310
+    digest: sha256:83db4cfe010020e50281b5a50d9cf8e0125905df5d8510102d7bbd5e1f6b4bc2
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark/benchmark.py]
     command: null
     timeout: 120m
@@ -158,7 +158,7 @@ tasks:
   # The same benchmark against a vendor-managed database (DBaaS run; SC_DB_* come from the run's Secret).
   - name: pgbench_postgres_dbaas_ro_durable
     image: ghcr.io/sparecores/benchmark-pgbench-postgres:main
-    digest: sha256:8be2f14b8b46f2f042366d12cfc68c2e24fd9de5975d95431e65f8334b442310
+    digest: sha256:83db4cfe010020e50281b5a50d9cf8e0125905df5d8510102d7bbd5e1f6b4bc2
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark/benchmark.py]
     command: null
     timeout: 120m
@@ -177,7 +177,7 @@ tasks:
   # without HyperThreading) and `div16` scaled best.
   - name: stressngfull
     image: ghcr.io/sparecores/stress-ng:main
-    digest: sha256:3d112ae6c54cf229fb2545bff13f0be7c631750747d67e061dd6e4d0960c0f85
+    digest: sha256:65c3fd09609898d6a3e3bd19350d8659f835721381ca6d0767adbc89cbc24d40
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: |-
       -c 'for ncpu in $(awk -f /usr/local/bin/count.awk $(nproc)); do echo -n "$ncpu,"; nice -n -20 stress-ng --metrics --cpu $ncpu --cpu-method div16 -t 10 | egrep "metrc.*cpu" | awk "{print \$9}"; done'
@@ -190,7 +190,7 @@ tasks:
   # Self-contained stress-ng benchmarks (no network, no disk writes), one JSON document.
   - name: stressng_benchmarks
     image: ghcr.io/sparecores/stress-ng:main
-    digest: sha256:3d112ae6c54cf229fb2545bff13f0be7c631750747d67e061dd6e4d0960c0f85
+    digest: sha256:65c3fd09609898d6a3e3bd19350d8659f835721381ca6d0767adbc89cbc24d40
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: -c 'nice -n -20 python3 /usr/local/bin/run_stressng_benchmarks.py'
     version_command: |-
@@ -201,7 +201,7 @@ tasks:
 
   - name: openssl
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:8c58ca7a2572ccacf85a41a7f4433131a267cd959fe4671cc7fc98f0102c1fa1
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: openssl.sh
     version_command: |-
@@ -213,7 +213,7 @@ tasks:
 
   - name: geekbench
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:8c58ca7a2572ccacf85a41a7f4433131a267cd959fe4671cc7fc98f0102c1fa1
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 geekbench.sh
     version_command: |-
@@ -226,7 +226,7 @@ tasks:
 
   - name: compression_text
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:8c58ca7a2572ccacf85a41a7f4433131a267cd959fe4671cc7fc98f0102c1fa1
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/compress.py
     timeout: 1h
@@ -246,7 +246,7 @@ tasks:
 
   - name: bw_mem
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:8c58ca7a2572ccacf85a41a7f4433131a267cd959fe4671cc7fc98f0102c1fa1
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: bw_mem.sh
     timeout: 1h
@@ -255,7 +255,7 @@ tasks:
 
   - name: static_web
     image: ghcr.io/sparecores/benchmark-web:main
-    digest: sha256:9c1bf2d147b216fc16ee954e74422c989c74fc3a998c9a3d297c9fc6369c97a5
+    digest: sha256:578e5b5740769d472a311a33e5f14c39f6bbbd36d8c80d160514dde94c9a16d5
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/benchmark.py
     version_command: |-
@@ -268,7 +268,7 @@ tasks:
   # The legacy version command ran without the image entrypoint; the tracker wrapper does not change its output.
   - name: redis
     image: ghcr.io/sparecores/benchmark-redis:main
-    digest: sha256:a2ab5c0f78b009ff1ab6bbda9415588db74356409ad6c72eb783f9e07f29aa8e
+    digest: sha256:cdf5400ade4b3e3bc8f9851b917721f727efb20afaafef98e80b0183397d7263
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/benchmark.py
     version_command: redis-server -v
@@ -280,7 +280,7 @@ tasks:
   # GPU only. The `-b <MiB>` buffer size is added from the GPU's VRAM (steps.py).
   - name: nvbandwidth
     image: ghcr.io/sparecores/nvbandwidth:main
-    digest: sha256:a57a4745e780d89ddac02ae99025cd56974cb4243907d42c8c9d3ee7f220044e
+    digest: sha256:839661396fae355796e238f2ccfadeaf2008621ae1006622566433b16352d79d
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nvbandwidth -j
     version_command: |-
@@ -296,7 +296,7 @@ tasks:
   # Might be slow on some machines. The image's default CMD is part of the entrypoint.
   - name: passmark
     image: ghcr.io/sparecores/benchmark-passmark:main
-    digest: sha256:7ca48ad05f40c5b0a43ef115d482d60c9a2ca631b0ac1e4b9894b6b7cd8be3c7
+    digest: sha256:394bffe223b85bad29822a4808d4c029cebeb84b93bb23b972682a82b27db715
     entrypoint: [/usr/local/bin/resource-tracker, --, /usr/local/bin/passmark.sh]
     command: null
     timeout: 1h
@@ -306,7 +306,7 @@ tasks:
   # Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
     image: ghcr.io/sparecores/benchmark-llm:main
-    digest: sha256:66f63b7dd73775aac471606acb3e0c8dda9a228ce948c9c9b00dd39af11cb8c0
+    digest: sha256:1891b81ddbd1b9a5dfc16a3be59edf46ef0436390052813876eb5231aa83fc85
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     command: null
     version_command: --version
@@ -323,9 +323,9 @@ tasks:
       - ghcr.io/sparecores/benchmark-vllm-cpu:main
       - ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main
     digests:
-      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:33b98123b284cc01ca2b07496624391599d3c6b6b4a5449d906adc214fbc13ec
-      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:85b675222608a386c48c41246c86d24f27c687e1e47d2d3ebd6ab9d727012113
-      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:2128bf3538b8414bd3b8dfb0351ac95be541ef0b2547fc4acacbc0bf859cdfc9
+      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:f797e6dab3d7e5968246260f6e0a68ba3627e0af9238b86e393aa79bc602fb1c
+      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:f8c2d08166a777493a2ee86acc66eeedca1d0a9c83ece34bb7c39bb371a01e25
+      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:73964ea077929aee9e6b97aa03c79cc169df9abce4404e6674465c6864a6d581
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     command: null
     version_command: --version
@@ -338,7 +338,7 @@ tasks:
 
   - name: ffmpeg
     image: ghcr.io/sparecores/benchmark-ffmpeg:main
-    digest: sha256:fcc38e2c7e4f9d00d5a726cd84ce961115b45a1ef62bb8d3ce14c599f0305d9d
+    digest: sha256:8140fb5a5494a8af974a8c6dbe7e605cd3d135260c47c4a7d4a57128a74129ae
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     command: null
     version_command: --version
@@ -352,7 +352,7 @@ tasks:
   # Does not work on Flatcar as-is: the protected mounts differ (see docs/explanation/node-profile.md).
   - name: storage
     image: ghcr.io/sparecores/benchmark-storage:main
-    digest: sha256:41df3f3bce889c88e6547ae117d85fbdcd6c1ad6745cfd676a520ee10878b80a
+    digest: sha256:a733b3e99aa270aefa157b1fd7b0f290f30d8fb2eec4c8ca093ecdc7b1d78f0c
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /usr/local/bin/benchmark.py]
     command: null
     version_command: --version
@@ -364,7 +364,7 @@ tasks:
   # 11th hour), then sleeping to the start of the next minute, 1440 times: a full day. SKU allowlist is Keeper's.
   - name: stressnglongrun
     image: ghcr.io/sparecores/stress-ng-longrun:main
-    digest: sha256:6193ef5e3fa5b409a1a93b7418c4d65cc30ec44dede424177637e7c2719180fe
+    digest: sha256:79f2d22cc1690ea94cbefda271db4f341349277a9a704d98b17e9127e1a35246
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: |-
       -c "nice -n -20 sh -c 'for i in $(seq 1 1440); do SPM=$(($(($i / 60 + 1)) * 5)); SPM=$(( $SPM > 55 ? 55 : $SPM )); stress-ng --metrics --cpu $(nproc) --cpu-method div16 -t $SPM -Y /dev/stderr; sleep $((60 - $(date +%-S) )); done'"
