@@ -131,9 +131,7 @@ SPOT_FALLBACK_ERRORS = (
     "SCARPENTER_LAUNCH_REJECTED",
 )  # a spot attempt ending so goes on-demand (not a capacity error: those wait, or end as ICE or quota; a node that
 # never joined is no capacity problem either)
-# SKUs that are bare metal, by name: OCI `BM.`, OVH `bm-`, AWS `.metal`, GCP `-metal`, Alibaba `ecs.ebm`, Vultr
-# `vbm`/`vdm`. (Some Vultr `vcg` GPU plans are metal too, but only by plan; GPU SKUs get the long registration limit.)
-BARE_METAL_SKU = re.compile(r"^(BM\.|bm-|vbm|vdm|ecs\.ebm)|[.-]metal(-|$)")
+BARE_METAL = "Bare metal"  # Keeper's `hypervisor` of a bare-metal server
 
 MAX_SPOT_RECLAIMS = 2  # spot claims of one attempt lost before they were Initialized; then the attempt goes on-demand
 MAX_ICE_LAUNCH_FAILURES = 20  # ICE claims of one attempt, whatever SCarpenter still offers, before the run gives up
@@ -1152,7 +1150,7 @@ class Runner(DbaasMixin):
                 if "ondemand_price" not in entry:
                     facts, price = self._keeper_cost_data(run)
                     entry |= price
-                    server_facts = server_facts or facts
+                    server_facts = server_facts or {k: facts[k] for k in SERVER_FACTS if k in facts}
             if nd and nd.attempt == a.n:
                 claim = self._get_claim(nd.facts.node_claim) or nd.claim
                 for name, kind in (
@@ -1190,7 +1188,7 @@ class Runner(DbaasMixin):
         self.storage.write_run_json(key, doc)
 
     def _keeper_cost_data(self, run: BenchmarkRun) -> tuple[dict, dict]:
-        """`(server facts, ondemand_price fields)` for the attempt that just got its node, from Keeper (cached like
+        """`(Keeper's server facts, ondemand_price fields)` for the attempt that just got its node (cached like
         the planner's answer). Asked once per attempt: when Keeper cannot be reached the attempt gets a null price
         with the reason `keeper_unreachable`, and the backfill (`publish --emit-cost-logs`) fills the gap later."""
         try:
@@ -1198,9 +1196,7 @@ class Runner(DbaasMixin):
         except RuntimeError as e:
             log.warning("run %s: no cost data from Keeper (%s)", run.name, e)
             return {}, {"ondemand_price": None, "ondemand_price_reason": "keeper_unreachable"}
-        return {k: facts[k] for k in SERVER_FACTS if k in facts} if facts else {}, keeper.ondemand_price_fields(
-            prices, run.status.region
-        )
+        return facts or {}, keeper.ondemand_price_fields(prices, run.status.region)
 
     # ----------------------------------------------------------------------- Pending
 
@@ -1431,10 +1427,20 @@ class Runner(DbaasMixin):
         failure, and is forgotten. The NodeClaim is deleted once a limit has passed. While a limit is running, the
         run is queued again for the moment it expires."""
         deadlines = cfg.settings.deadlines
-        bare_metal = run.spec.database is None and bool(BARE_METAL_SKU.search(run.spec.sku))
+        coming_up = [
+            c for c in claims if _is_true(c, "Launched") and not _is_true(c, "Initialized") and not _reclaimed(c)
+        ]
+        bare_metal = False
+        if coming_up and run.spec.database is None:
+            # Keeper's facts are cached per SKU, a failed ask is not: with no facts at all (Keeper unreachable) the
+            # node may be bare metal, so it gets the long limits; a known server with an empty hypervisor does not
+            facts = self._keeper_cost_data(run)[0]
+            bare_metal = not facts or facts.get("hypervisor") == BARE_METAL
         gpu = self._is_gpu(run, claims)
+        # GPU nodes need extra time for driver/GPU readiness, so they get the long registration limit too
+        long_registration = bare_metal or gpu
         registration = timedelta(
-            minutes=deadlines.registration_minutes_bare_metal if bare_metal or gpu else deadlines.registration_minutes
+            minutes=deadlines.registration_minutes_bare_metal if long_registration else deadlines.registration_minutes
         )
         if gpu:
             ready = timedelta(minutes=deadlines.ready_minutes_gpu)
@@ -1443,9 +1449,6 @@ class Runner(DbaasMixin):
         else:
             ready = timedelta(minutes=deadlines.ready_minutes)
         now = self._now()
-        coming_up = [
-            c for c in claims if _is_true(c, "Launched") and not _is_true(c, "Initialized") and not _reclaimed(c)
-        ]
         remembered, reclaims = self._remember_uninitialized(run, coming_up, claims)
         alive = {_meta(c)["name"] for c in coming_up if not _meta(c).get("deletionTimestamp")}
         gone = sorted(remembered.keys() - alive)  # spot claims were dropped from `remembered` already
