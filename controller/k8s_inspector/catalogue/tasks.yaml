@@ -317,7 +317,7 @@ tasks:
   # skips the larger models. Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
     image: ghcr.io/sparecores/benchmark-llm:main
-    digest: sha256:66f63b7dd73775aac471606acb3e0c8dda9a228ce948c9c9b00dd39af11cb8c0
+    digest: sha256:e8afc5c3acf60a74b008be7645b6c099e5069a28da51883690c873220f9cf201
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
     priority: 13
@@ -372,9 +372,9 @@ tasks:
       - ghcr.io/sparecores/benchmark-vllm-cpu:main
       - ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main
     digests:
-      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:33b98123b284cc01ca2b07496624391599d3c6b6b4a5449d906adc214fbc13ec
-      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:85b675222608a386c48c41246c86d24f27c687e1e47d2d3ebd6ab9d727012113
-      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:2128bf3538b8414bd3b8dfb0351ac95be541ef0b2547fc4acacbc0bf859cdfc9
+      ghcr.io/sparecores/benchmark-vllm-gpu:main: sha256:e7722ff3437f8461c5f159067fa4b3b23ee661801a4de35a9d569ac1220c52d4
+      ghcr.io/sparecores/benchmark-vllm-cpu:main: sha256:1e560da06f59a3c3f7edac46eedb832dc1ce57fe36ffaa2ee8074d61d6560573
+      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:main: sha256:bfde2060098f757ed654fcf39ea3ffa5f15830cc50999fd05a59427c3abfe9f2
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     version_command: --version
     priority: 14
@@ -457,9 +457,9 @@ tasks:
     secrets: [sentinel]
 
 # Long-lived Pods next to the benchmarks, one per attempt (docs/reference/tasks.md "Services"). The fetcher downloads
-# the `artifacts` of the tasks into /models. TODO(DEV-1269): the digest is added by scripts/refresh_digests.py once
-# the image exists (sc-images PR "fetcher"); without it the Pod cannot be rendered.
+# the `artifacts` of the tasks into /models.
 services:
   - name: fetcher
     image: ghcr.io/sparecores/fetcher:main
+    digest: sha256:cc86e2094db102daf451667b0f6630e4712eb2321de927f64492516d6c36f65e
     secrets: [huggingface]
