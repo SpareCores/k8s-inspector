@@ -31,8 +31,8 @@ func TestRegisterWritesLateEntriesOnce(t *testing.T) {
 
 func TestAwaitReadyFailedTimeout(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "a.ready"), []byte(`{"id":"a","bytes":2097152,"seconds":1,"mb_s":2}`), 0o644)
-	os.WriteFile(filepath.Join(dir, "b.ready"), []byte(`{"id":"b","bytes":2097152,"seconds":3,"mb_s":1}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.ready"), []byte(`{"id":"a","bytes":2000000,"seconds":1,"mb_s":2}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.ready"), []byte(`{"id":"b","bytes":2000000,"seconds":3,"mb_s":1}`), 0o644)
 	stats, err := Await(context.Background(), dir, "h", []Spec{{ID: "a"}, {ID: "b"}}, time.Second, 5*time.Millisecond)
 	if err != nil || stats.MBPerSec != 1 {
 		t.Fatalf("stats %+v err %v", stats, err)

@@ -1992,17 +1992,18 @@ class Runner(DbaasMixin):
         run = self._record(run, nd, results)
         for result in results:
             if result.task and result.task.artifacts:
-                self._release_artifacts(run, nd, result.task)
+                self._release_artifacts(run, nd, result.task, result.key)
         return run
 
-    def _release_artifacts(self, run: BenchmarkRun, nd: _Node, task: TaskDef) -> None:
-        """A task that never ran holds its artifacts for ever: a Pod writes its release markers (fire and forget;
-        the name is deterministic, so a repeat is `AlreadyExists`)."""
+    def _release_artifacts(self, run: BenchmarkRun, nd: _Node, task: TaskDef, key: str) -> None:
+        """A task that never ran holds its artifacts for ever: a Pod writes the release markers of its container
+        `key` (fire and forget; the name is deterministic, so a repeat is `AlreadyExists`)."""
         live = self._live_pods(run)
         pod = pods.render_release(
             run,
             run.status.attempt,
             task,
+            key,
             self._cfg(),
             node_name=nd.facts.node_name,
             owner=self._anchor_owner(run, live),
@@ -2303,7 +2304,7 @@ class Runner(DbaasMixin):
         run = self._record(run, nd, results, end_step=retry is None, next_step=fallback_step, fallback=True)
         for c in step.containers:  # no sc-run message (pull timeout, admission refused, deadline): no release either
             if c.task.artifacts and c.key not in retried and not outcomes[c.key].from_sc_run:
-                self._release_artifacts(run, nd, c.task)
+                self._release_artifacts(run, nd, c.task, c.key)
         if is_probe:
             self._learn_probe_facts(run, nd)
             self._write_run_json(run, nd)

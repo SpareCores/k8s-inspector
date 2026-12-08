@@ -686,18 +686,19 @@ def render_service(
 
 
 def render_release(
-    run: BenchmarkRun, attempt: int, task: TaskDef, cfg: Config, *, node_name: str, owner: OwnerRef
+    run: BenchmarkRun, attempt: int, task: TaskDef, key: str, cfg: Config, *, node_name: str, owner: OwnerRef
 ) -> dict:
-    """A short Pod (role `service`, sc-run image) that releases the artifacts of a task that was skipped, so the
+    """A short Pod (role `service`, sc-run image) that releases the artifacts of the container `key` of `task`
+    (the key of a subtask is its name, a setup's has its image) that did not release them itself, so the
     fetcher can delete them: `sc-run release --fetch-dir /models/.fetch --holder <key> --artifact ...`."""
-    args = ["release", "--fetch-dir", FETCH_DIR, "--holder", task.name]
+    args = ["release", "--fetch-dir", FETCH_DIR, "--holder", key]
     for artifact in artifact_specs(task):
         args += ["--artifact", json.dumps(artifact, separators=(",", ":"))]
     return {
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
-            "name": release_pod_name(run.name, attempt, task.name),
+            "name": release_pod_name(run.name, attempt, key),
             "namespace": cfg.env.namespace,
             "labels": labels(run, PodRole.SERVICE, attempt, "release"),
             "ownerReferences": _owner_refs(owner),

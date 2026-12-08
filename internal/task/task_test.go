@@ -693,7 +693,7 @@ func TestArtifactsAreAwaitedRecordedAndReleased(t *testing.T) {
 	}
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		os.WriteFile(filepath.Join(cfg.FetchDir, "m1.ready"), []byte(`{"id":"m1","bytes":10485760,"seconds":2,"mb_s":5}`), 0o644)
+		os.WriteFile(filepath.Join(cfg.FetchDir, "m1.ready"), []byte(`{"id":"m1","bytes":10000000,"seconds":2,"mb_s":5}`), 0o644)
 	}()
 	if code := Run(cfg); code != 0 {
 		t.Fatalf("sc-run exit = %d", code)

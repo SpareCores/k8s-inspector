@@ -109,7 +109,7 @@ Added fields (sc-crawler reads `meta.json` as a dict and ignores unknown keys):
 `run_id, image, zone, capacity_type, price, spot_attempts, node_os, kubelet, runtime, nodeclass_hash, nice` (`nice`: the nice
 value the task ran at, from `sc-run`'s `result.json`; null when nice was disabled or could not be set).
 A task that waited for [artifacts](tasks.md#artifacts-and-the-fetcher-service) also has `artifact_wait_s` (seconds it waited
-for the fetcher) and `artifact_mb_s` (download speed of its artifacts); other tasks do not have the keys.
+for the fetcher) and `artifact_mb_s` (download speed of its artifacts in MB/s, 10^6 bytes); other tasks do not have the keys.
 A DBaaS meta may also carry `failed_regions`, the database regions of the start failures in a row (`DBAAS_CLIENT_FAILED`,
 `DBAAS_LEFTOVER_STACK`, `DBAAS_REGION_UNAVAILABLE`), carried like `start_retries`: written only when non-empty, and
 gone with any other result.

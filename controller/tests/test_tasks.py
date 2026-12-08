@@ -351,3 +351,8 @@ def test_setup_keys_and_fetcher_service():
     assert tasks.setup_of_key("vllm__phi_4") is None and tasks.setup_of_key("lscpu") is None
     service = tasks.get_service("fetcher")
     assert service.image == "ghcr.io/sparecores/fetcher:main" and service.secrets == ("huggingface",)
+
+
+def test_vllm_setup_downloads_its_probe_model_as_the_first_subtask_does():
+    setup = tasks.get_setup("vllm")
+    assert setup.artifacts == tasks.get_task("vllm__smol_135m").artifacts and setup.artifacts

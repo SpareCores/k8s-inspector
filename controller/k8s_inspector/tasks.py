@@ -112,7 +112,7 @@ _TUPLE_KEYS = {"entrypoint", "transforms", "secrets", "collect", "large_outputs"
 _OTHER_KEYS = {"name", "command", "image", "images", "digests", "timeout", "env", "privileges"}
 _GROUP_KEYS = {"subtasks", "setup", "stop_codes"}  # of a task entry that is a group
 _SUBTASK_KEYS = {"name", "command", "artifacts", "timeout", "revision"}
-_SETUP_KEYS = {"command", "timeout"}
+_SETUP_KEYS = {"command", "timeout", "artifacts"}
 _ARTIFACT_KEYS = {"id", "url", "hf", "revision"}
 SUBTASK_SEPARATOR = "__"
 
@@ -211,7 +211,7 @@ def _group_from_yaml(entry: dict) -> list[TaskDef]:
     if "setup" in entry:
         setup = entry["setup"]
         if setup.keys() - _SETUP_KEYS or not {"command", "timeout"} <= setup.keys():
-            raise ValueError(f"group {group}: setup needs exactly command and timeout")
+            raise ValueError(f"group {group}: setup needs command and timeout, and may have artifacts")
         result.append(
             replace(
                 base,
@@ -219,6 +219,7 @@ def _group_from_yaml(entry: dict) -> list[TaskDef]:
                 group=group,
                 command=_join(base.command, setup["command"]),
                 timeout=_parse_duration(setup["timeout"]),
+                artifacts=tuple(_artifact(f"{group}{SUBTASK_SEPARATOR}setup", a) for a in setup.get("artifacts", ())),
                 setup=True,
             )
         )

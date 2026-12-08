@@ -69,7 +69,7 @@ model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`,
 |---|---|
 | `subtasks` | list of `{name, command, artifacts, timeout, revision}`; `timeout` defaults to the group's. Each is the task `<group>__<name>` and carries the group's other keys (image, ladder, entrypoint, secrets, `env`, ...). They run in list order, inside the priority slot of the group, one Pod at a time |
 | `stop_codes` | exit codes of a subtask that skip the rest of the group (llm and vllm: `3`, the image's stop: the first token count failed, the vLLM stop ladder). The subtask keeps its partial output and its real exit code, final like any task's own exit code; the subtasks after it are `-2` `skipped: <key> failed` |
-| `setup` | `{command, timeout}`: see below |
+| `setup` | `{command, timeout, artifacts}`: see below (`artifacts` optional) |
 
 Every subtask is scheduled, run, published and judged on its own: `schedule/<key>/meta.json`, `<key>/` in the variant
 directory, `status.tasks[]` by key. A run lists only the due subtasks in `spec.tasks`, so a run after an interruption or
@@ -90,7 +90,11 @@ The setup runs once per attempt, before the first due subtask of the group, and 
 order (GPU image only on an NVIDIA node of compute capability 8.0 or higher, AVX2 image not on arm64) and the first
 image whose setup exits 0 runs every subtask of the attempt. The setup's command is the group's command plus its own
 (`--probe-only --plan-only`), with its own timeout (18 minutes). It is not a task of the data tree: its outputs stay in
-object storage and are not published.
+object storage and are not published. The setup may have `artifacts` like a subtask (vllm: the probe model, the same
+artifact id as `smol_135m`, so the fetcher downloads it once): `sc-run` waits for them before the setup command and releases
+them when it ends, under the holder name of its container key (`vllm-setup-benchmark-vllm-gpu`). The group env has
+`BENCHMARK_VLLM_KEEP_MODELS=1`, so the setup never downloads or deletes model files itself and leaves no config-only model
+folders in `/models`.
 
 **Setup plan.** The setup prints the plan as one JSON object on the last line of its stdout (any line that parses is
 looked at from the end; the controller reads the stdout object of the succeeded setup, like the `gpu_facts` output):
@@ -124,7 +128,7 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
 
 | File | Writer | Content |
 |---|---|---|
-| `queue/<seq:06d>-<id>--<holder>.json` | fetcher (seeded from `FETCH_QUEUE`), `sc-run` | `{seq, holder, artifact}`; processed in name order; `holder` is the subtask key |
+| `queue/<seq:06d>-<id>--<holder>.json` | fetcher (seeded from `FETCH_QUEUE`), `sc-run` | `{seq, holder, artifact}`; processed in name order; `holder` is the container key (a subtask's name, a setup's `<group>-setup-<image>`) |
 | `<id>.ready` | fetcher | `{id, path, bytes, seconds, mb_s}` |
 | `<id>.failed` | fetcher | `{id, error}` |
 | `<id>--<holder>.release` | `sc-run` | the holder no longer needs the artifact |
@@ -137,7 +141,7 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
   artifacts) registers a missing queue entry for itself (seq 999999: after everything seeded), then waits for the
   `<id>.ready` of each artifact, at most 2 hours (`--artifact-timeout`; the step deadline includes it). The task's command
   starts after that: its own `timeout` counts from then, and `start` in `meta.json` is the time the command started (the wait is in `artifact_wait_s`). The time waited and the download speed (from the ready
-  markers: bytes over download seconds) go to `meta.json` as `artifact_wait_s` and `artifact_mb_s` (absent for a task
+  markers: bytes over download seconds, MB/s of 10^6 bytes) go to `meta.json` as `artifact_wait_s` and `artifact_mb_s` (absent for a task
   without artifacts). A `.failed` marker ends the task `-4` `ARTIFACT_FAILED: <message>`, a wait that runs out
   `-4` `ARTIFACT_TIMEOUT: ...`; both are retried like any `-4` ([exit codes](exit-codes.md)). A `.failed` marker `insufficient disk` (the node's disk can never hold the artifact) is final: `-2` `skipped: insufficient disk`.
   A step that runs again in the same attempt takes back its own release markers when it registers, so the fetcher downloads

@@ -661,7 +661,7 @@ def test_fetcher_service_pod(run, cfg):
 
 
 def test_release_pod_of_a_skipped_subtask(run, cfg):
-    pod = pods.render_release(run, 1, ARTIFACT_TASK, cfg, node_name="n", owner=OWNER)
+    pod = pods.render_release(run, 1, ARTIFACT_TASK, ARTIFACT_TASK.name, cfg, node_name="n", owner=OWNER)
     assert pod["metadata"]["name"] == "oci-vm-1-3f9c1a7e-a1-release-llm--phi-4"
     c = pod["spec"]["containers"][0]
     assert c["image"] == cfg.env.sc_run_image and c["args"][:5] == [

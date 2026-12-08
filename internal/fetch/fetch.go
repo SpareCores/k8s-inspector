@@ -47,7 +47,8 @@ type failed struct {
 	Error string `json:"error"`
 }
 
-// Stats is what a wait cost: the seconds spent waiting and the download speed of the artifacts (0 when unknown).
+// Stats is what a wait cost: the seconds spent waiting and the download speed of the artifacts in MB/s of
+// 10^6 bytes, like the fetcher's mb_s (0 when unknown).
 type Stats struct {
 	WaitSeconds float64
 	MBPerSec    float64
@@ -146,7 +147,7 @@ func Await(ctx context.Context, dir, holder string, specs []Spec, timeout, poll 
 	}
 	stats := Stats{WaitSeconds: time.Since(started).Seconds()}
 	if seconds > 0 {
-		stats.MBPerSec = float64(bytes) / (1 << 20) / seconds
+		stats.MBPerSec = float64(bytes) / 1e6 / seconds
 	}
 	return stats, nil
 }

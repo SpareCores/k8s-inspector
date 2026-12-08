@@ -39,8 +39,8 @@
 #   timeout, revision}` is the task `<group>__<name>` with the group's other keys; its `command` is the group's
 #   command plus its own, so its hash changes with the group's image or command (every subtask reruns) and with its
 #   own command, artifacts or revision (only it reruns). `timeout` is optional on the group. `stop_codes`: an exit code
-#   of a subtask that skips the rest of the group (-2). `setup: {command, timeout}`: runs once per attempt before the
-#   group's first due subtask and prints the plan (docs/reference/tasks.md "Task groups"). `artifacts: [{id, url | hf
+#   of a subtask that skips the rest of the group (-2). `setup: {command, timeout[, artifacts]}`: runs once per attempt before
+#   the group's first due subtask and prints the plan (docs/reference/tasks.md "Task groups"). `artifacts: [{id, url | hf
 #   [, revision]}]` are downloaded by the fetcher service before the subtask starts.
 # - `services:` (after `tasks:`): long-lived Pods (`name`, `image`, `digest`, `secrets`), see docs/reference/tasks.md.
 # - Not ported: `timing` (publisher output, not a task).
@@ -389,6 +389,7 @@ tasks:
     setup:
       command: --probe-only --plan-only
       timeout: 18m
+      artifacts: [{id: vllm_smol_135m, hf: HuggingFaceTB/SmolLM2-135M-Instruct}]  # the probe model, shared with smol_135m
     subtasks:
       - name: smol_135m
         command: --models HuggingFaceTB/SmolLM2-135M-Instruct
