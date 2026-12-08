@@ -1109,33 +1109,55 @@ def test_boot_failure_of_a_spot_attempt_does_not_fall_back_to_on_demand(h):
     assert [n for k, n in h.kube.created if k == "pod"] == [f"{h.name}-a1"]
 
 
-def test_a_bare_metal_sku_gets_the_longer_registration_limit(h):
-    _boot_run(h, sku="BM.Standard3.64")
-    h.clock.advance(minutes=13)
-    h.runner.reconcile(h.name)
-    assert h.run.status.phase == RunPhase.PROVISIONING
-    h.clock.advance(minutes=1, seconds=1)
-    h.runner.reconcile(h.name)
-    assert h.kube.list("benchmarkrun") == []
+def _hypervisor(monkeypatch, hypervisor):
+    """Keeper's `hypervisor` of every server (None: unknown)."""
+    monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: {"hypervisor": hypervisor})
 
 
-@pytest.mark.parametrize(
-    ("sku", "bare_metal"),
-    [
-        ("BM.Standard3.64", True),
-        ("m5.metal", True),
-        ("c3-standard-192-metal", True),
-        ("vbm-4c-32gb", True),
-        ("vdm-8c-32gb", True),
-        ("ecs.ebmc7.32xlarge", True),
-        ("bm-s1", True),
-        ("VM.Standard.E5.Flex.2-16", False),
-        ("vc2-1c-0.5gb-v6", False),
-        ("m5.large", False),
-    ],
-)
-def test_bare_metal_is_told_by_the_sku_name(sku, bare_metal):
-    assert bool(runner_mod.BARE_METAL_SKU.search(sku)) is bare_metal
+def _run_ends_after(h, minutes):
+    """Whether the run is gone `minutes` after its claim was created (still not registered)."""
+    h.clock.advance(minutes=minutes)
+    h.runner.reconcile(h.name)
+    return h.kube.list("benchmarkrun") == []
+
+
+@pytest.mark.parametrize(("hypervisor", "long_limit"), [("Bare metal", True), ("KVM", False), (None, False)])
+def test_the_registration_limit_follows_keeper_hypervisor(h, monkeypatch, hypervisor, long_limit):
+    _hypervisor(monkeypatch, hypervisor)
+    _boot_run(h, sku="BM.Standard3.64")  # a bare-metal name says nothing
+    assert not _run_ends_after(h, 7)
+    assert _run_ends_after(h, 2) is not long_limit  # 9 minutes: past the normal limit, short of the long one
+    if long_limit:
+        assert _run_ends_after(h, 6)  # 15 minutes
+
+
+def test_a_gpu_run_gets_the_long_registration_limit_even_on_kvm(h, monkeypatch):
+    _hypervisor(monkeypatch, "KVM")
+    h.cluster.provision_enabled = False
+    h.start(["nvidia_smi"])
+    h.runner.reconcile(h.name)
+    _launched_claim(h, h.kube.get("pod", f"{h.name}-a1"), "claim-1")
+    assert not _run_ends_after(h, 13)
+    assert _run_ends_after(h, 2)
+
+
+def test_keeper_being_down_gives_the_bare_metal_limits(h, monkeypatch):
+    def down(env, vendor, sku):
+        raise RuntimeError("keeper down")
+
+    monkeypatch.setattr(keeper, "server_facts", down)
+    _boot_run(h)
+    assert not _run_ends_after(h, 13)
+    assert _run_ends_after(h, 2)
+
+
+def test_keeper_is_not_asked_while_no_claim_is_coming_up(h, monkeypatch):
+    asks = []
+    monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: asks.append(sku))
+    h.cluster.provision_enabled = False
+    h.start(["geekbench"])
+    h.runner.reconcile(h.name)  # no claim yet
+    assert asks == []
 
 
 def _registered_run(h, minutes, sku=None, labels=None, **spec):
@@ -1155,8 +1177,9 @@ def test_a_registered_node_that_is_not_ready_ends_boot_failure_at_the_ready_limi
     assert ("nodeclaim", "claim-1") in h.kube.deleted
 
 
-def test_a_bare_metal_node_gets_the_bare_metal_ready_limit(h):
-    _registered_run(h, 29, sku="BM.Standard3.64")
+def test_a_bare_metal_node_gets_the_bare_metal_ready_limit(h, monkeypatch):
+    _hypervisor(monkeypatch, "Bare metal")
+    _registered_run(h, 29)
     assert h.run.status.phase == RunPhase.PROVISIONING
     h.clock.advance(minutes=1)
     h.runner.reconcile(h.name)
