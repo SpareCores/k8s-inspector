@@ -1,0 +1,2 @@
+# The task catalogue defines what every benchmark run executes.
+/controller/k8s_inspector/catalogue/tasks.yaml @daroczig
