@@ -170,10 +170,24 @@ def test_fetch_queue_lists_artifacts_in_run_order():
     assert [(q["seq"], q["holder"]) for q in queue] == [
         (1, "llm__smollm_135m"),
         (2, "llm__gemma_2b"),
-        (3, "vllm__smol_135m"),
+        (3, "vllm-setup-benchmark-vllm-gpu"),
+        (4, "vllm-setup-benchmark-vllm-cpu"),
+        (5, "vllm-setup-benchmark-vllm-cpu-avx2"),
+        (6, "vllm__smol_135m"),
     ]
     assert queue[0]["artifact"]["id"] == "llm_smollm_135m" and queue[0]["artifact"]["url"].endswith(".gguf")
-    assert queue[2]["artifact"] == {"id": "vllm_smol_135m", "hf": "HuggingFaceTB/SmolLM2-135M-Instruct"}
+    assert queue[5]["artifact"] == {"id": "vllm_smol_135m", "hf": "HuggingFaceTB/SmolLM2-135M-Instruct"}
+
+
+def test_fetch_queue_puts_the_setup_artifact_before_the_other_subtasks_of_its_group():
+    """Attempt 2 after an eviction: smol_135m finished in attempt 1, only the larger models are due."""
+    queue = steps.fetch_queue([tasks.get_task("vllm__phi_4"), QWEN])
+    ids = [(q["holder"], q["artifact"]["id"]) for q in queue]
+    assert ids[:3] == [
+        (f"vllm-setup-{i}", "vllm_smol_135m")
+        for i in ("benchmark-vllm-gpu", "benchmark-vllm-cpu", "benchmark-vllm-cpu-avx2")
+    ]
+    assert ids[3:] == [("vllm__qwen_0_5b", "vllm_qwen_0_5b"), ("vllm__phi_4", "vllm_phi_4")]
 
 
 def test_retry_without_gpu():

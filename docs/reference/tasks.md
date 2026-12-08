@@ -52,7 +52,7 @@ A subtask is a task named `<group>__<sub>` and hashes like one. Its `command` is
 its own; when it has `artifacts`, their JSON (`[{"id", "url"}` or `{"id", "hf"[, "revision"]}`, in list order, keys sorted, no
 spaces) is a further key `artifacts`. So a new model is one new hash; a change of the group's `image` or `command`
 reruns every subtask; a change of a subtask's command, artifacts or `revision` reruns that subtask only. The digest,
-timeout, `env`, `stop_codes` and the setup are not hashed. `tasks.subtask_hash(group, sub)` returns the hash of
+timeout, `env` and `stop_codes` are not hashed. The setup is never scheduled, so its own hash is not used. `tasks.subtask_hash(group, sub)` returns the hash of
 `<group>__<sub>` of the current catalogue; `tasks.subtask_for_model(group, model)` maps what the images print for a
 model (llm: the `model_filename`, the last path segment of the URL; vllm: the model id) to the subtask key.
 
@@ -136,7 +136,10 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
 
 - **Seeding.** The controller cannot write the node's disk. At the first step of an attempt that has a due subtask with
   artifacts it creates the fetcher Pod with `FETCH_QUEUE`: every artifact of the attempt's due subtasks in run order,
-  one entry per (artifact, holder). So a big model downloads while earlier, unrelated tasks run.
+  one entry per (artifact, holder). So a big model downloads while earlier, unrelated tasks run. The artifacts of a
+  group's setup come just before those of the group's first due subtask, with one holder per image of the setup's ladder
+  (the setup waits for them before any subtask of the group runs, so they must not queue behind the subtasks' models). A
+  rung that never runs never releases: the probe model stays on the node until the attempt ends.
 - **Waiting.** `sc-run exec --artifact <json> ... --fetch-dir /models/.fetch` (the Pod renderer adds them for a task with
   artifacts) registers a missing queue entry for itself (seq 999999: after everything seeded), then waits for the
   `<id>.ready` of each artifact, at most 2 hours (`--artifact-timeout`; the step deadline includes it). The task's command

@@ -159,11 +159,22 @@ def setup_failure(setup: TaskDef, finished: Mapping[str, TaskOutcome], facts: No
 
 def fetch_queue(due: Sequence[TaskDef]) -> list[dict]:
     """FETCH_QUEUE of the fetcher Pod: every artifact of the due tasks, in the order they run, one entry per
-    (artifact, holder): `{"seq": n, "holder": <task key>, "artifact": {...}}`."""
+    (artifact, holder): `{"seq": n, "holder": <container key>, "artifact": {...}}`. The artifacts of a group's setup
+    come just before those of its first due subtask, one holder per image of the setup's ladder (the setup waits for
+    them before any subtask of the group runs)."""
     queue = []
-    for task in sorted(due, key=lambda t: (t.priority, *run_order(t))):
+
+    def add(holder: str, task: TaskDef) -> None:
         for spec in artifact_specs(task):
-            queue.append({"seq": len(queue) + 1, "holder": task.name, "artifact": spec})
+            queue.append({"seq": len(queue) + 1, "holder": holder, "artifact": spec})
+
+    groups = set()
+    for task in sorted(due, key=lambda t: (t.priority, *run_order(t))):
+        setup = get_setup(task.group) if task.group and task.group not in groups else None
+        groups.add(task.group)
+        for image in (setup.images or (setup.image,)) if setup else ():
+            add(setup_key(setup, image), setup)
+        add(task.name, task)
     return queue
 
 

@@ -530,6 +530,16 @@ def test_setup_failure_ends_every_subtask_with_the_setup_errors(h):
     assert sum(p.startswith("release-vllm--") for p in created_pods(h)) == len(SUBTASKS)
 
 
+def test_a_setup_that_ends_without_an_sc_run_message_releases_under_its_image_key(h):
+    for rung in ("cpu", "cpu-avx2"):
+        h.cluster.behaviour[f"vllm-setup-benchmark-vllm-{rung}"] = [{"start_error": True}]
+    h.start(["vllm"])
+    h.drive()
+    pods = created_pods(h)
+    assert "release-vllm-setup-benchmark-vllm-cpu" in pods and "release-vllm-setup-benchmark-vllm-cpu-avx2" in pods
+    assert "release-vllm--setup" not in pods
+
+
 def test_setup_runs_once_and_its_plan_gives_budget_and_skips(h):
     h.start(["vllm"])
     plan = {
