@@ -3,8 +3,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from k8s_inspector import dbaas_client, pods
+from k8s_inspector import dbaas_client, pods, tasks
 from k8s_inspector.model import (
+    Artifact,
     BenchmarkRun,
     CapacityType,
     Config,
@@ -13,6 +14,7 @@ from k8s_inspector.model import (
     OwnerRef,
     PodRole,
     RunSpec,
+    ServiceDef,
     Settings,
     Step,
     StepContainer,
@@ -377,12 +379,12 @@ def test_gpu_step(run, cfg):
 
 def test_vllm_probe_key_container_name(run, cfg):
     t = task("vllm")
-    s = step(container(t, key="vllm-probe-benchmark-vllm-gpu", command="--probe-only"))
+    s = step(container(t, key="vllm-setup-benchmark-vllm-gpu", command="--probe-only"))
     pod = pods.render_step(run, 1, s, cfg, node_name="n", node_allocatable_memory_bytes=1, owner=OWNER)
     c = pod["spec"]["containers"][0]
-    assert c["name"] == "vllm-probe-benchmark-vllm-gpu"
+    assert c["name"] == "vllm-setup-benchmark-vllm-gpu"
     assert c["command"][-1] == "--probe-only"
-    assert c["command"][c["command"].index("--task") + 1] == "vllm-probe-benchmark-vllm-gpu"
+    assert c["command"][c["command"].index("--task") + 1] == "vllm-setup-benchmark-vllm-gpu"
 
 
 def test_flush_and_secret(run, cfg):
@@ -585,3 +587,99 @@ def test_rejected_pod_is_recognised_and_classified_with_its_message():
 )
 def test_is_label_value(value, ok):
     assert pods.is_label_value(value) is ok
+
+
+# --------------------------------------------------------------------------- artifacts, services
+
+ARTIFACT_TASK = task(
+    "llm__phi_4",
+    group="llm",
+    models_cache=True,
+    artifacts=(Artifact(id="phi_4", url="https://h/phi-4-q4.gguf"), Artifact(id="w", hf="o/r", revision="abc")),
+)
+SERVICE = ServiceDef("fetcher", "ghcr.io/sparecores/fetcher:main", "sha256:f", ("huggingface",))
+
+
+def test_step_container_waits_for_its_artifacts(run, cfg):
+    pod = pods.render_step(
+        run, 1, step(container(ARTIFACT_TASK)), cfg, node_name="n", node_allocatable_memory_bytes=1, owner=OWNER
+    )
+    command = pod["spec"]["containers"][0]["command"]
+    assert command[command.index("--fetch-dir") + 1] == "/models/.fetch"
+    assert command[command.index("--artifact-timeout") + 1] == "2h"
+    specs = [json.loads(command[i + 1]) for i, word in enumerate(command) if word == "--artifact"]
+    assert specs == [{"id": "phi_4", "url": "https://h/phi-4-q4.gguf"}, {"id": "w", "hf": "o/r", "revision": "abc"}]
+    assert {"name": "models", "mountPath": "/models"} in pod["spec"]["containers"][0]["volumeMounts"]
+    plain = pods.render_step(
+        run, 1, step(container(task())), cfg, node_name="n", node_allocatable_memory_bytes=1, owner=OWNER
+    )
+    assert "--artifact" not in plain["spec"]["containers"][0]["command"]
+
+
+def test_artifacts_add_the_wait_to_the_step_and_anchor_deadlines(cfg):
+    plain = pods.step_deadline_seconds(step(container(task())), cfg)
+    assert pods.step_deadline_seconds(step(container(ARTIFACT_TASK)), cfg) == plain + 2 * 3600
+    flushes = 2 * 900
+    selected = [task("a", timeout=timedelta(minutes=5), parallel=True), ARTIFACT_TASK]
+    # the probe step, the subtask with the artifact wait, the anchor's extra hour
+    assert pods.anchor_deadline_seconds(selected, cfg) == 2160 + flushes + 4260 + 2 * 3600 + flushes + 3600
+
+
+def test_anchor_deadline_counts_the_setup_once_per_ladder_image(cfg):
+    vllm = tasks.get_task("vllm__smol_135m")
+    one = pods.anchor_deadline_seconds([vllm], cfg)
+    two = pods.anchor_deadline_seconds([vllm, tasks.get_task("vllm__qwen_0_5b")], cfg)
+    setups = 3 * (15 * 60 + 60 + 18 * 60 + 600 + 300 + 2 * 900)  # 3 ladder images
+    subtask = lambda t: 15 * 60 + 60 + int(t.timeout.total_seconds()) + 600 + 300 + 2 * 900  # noqa: E731
+    probes = 300 + 15 * 60 + 60 + 600 + 300 + 2 * 900  # the probe step of the attempt, no parallel task: STEP_SLACK
+    assert one == probes + subtask(vllm) + setups + 3600 + 2 * 3600  # the artifact wait, once
+    assert two - one == subtask(tasks.get_task("vllm__qwen_0_5b"))
+
+
+def test_fetcher_service_pod(run, cfg):
+    queue = [{"seq": 1, "holder": "llm__phi_4", "artifact": {"id": "phi_4", "url": "https://h/phi-4-q4.gguf"}}]
+    pod = pods.render_service(run, 2, SERVICE, queue, cfg, node_name="n", owner=OWNER)
+    assert pod["metadata"]["name"] == "oci-vm-1-3f9c1a7e-a2-svc-fetcher"
+    assert pod["metadata"]["labels"]["inspector.sparecores.com/role"] == "service"
+    spec = pod["spec"]
+    assert (spec["nodeName"], spec["restartPolicy"], spec["hostNetwork"]) == ("n", "Always", True)
+    c = spec["containers"][0]
+    assert "command" not in c and "args" not in c  # the image's ENTRYPOINT is the idle-priority loop
+    assert c["image"] == "ghcr.io/sparecores/fetcher:main@sha256:f"
+    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}}
+    env = {e["name"]: e for e in c["env"]}
+    assert json.loads(env["FETCH_QUEUE"]["value"]) == queue
+    assert env["FETCH_ATTEMPT"]["value"] == "oci-vm-1-3f9c1a7e-a2"
+    assert env["HF_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "inspector-secrets", "key": "huggingface"}
+    assert spec["volumes"] == [
+        {"name": "models", "hostPath": {"path": "/var/lib/k8s-inspector/models", "type": "DirectoryOrCreate"}}
+    ]
+    assert pod["metadata"]["ownerReferences"][0]["name"] == "run-a1"
+    assert pods.pod_cpu_request_millicores(pod) == 1  # counted by the CPU request of the next step Pod
+    with pytest.raises(ValueError, match="no digest"):
+        pods.render_service(run, 2, ServiceDef("fetcher", "x/f:main"), queue, cfg, node_name="n", owner=OWNER)
+
+
+def test_release_pod_of_a_skipped_subtask(run, cfg):
+    pod = pods.render_release(run, 1, ARTIFACT_TASK, ARTIFACT_TASK.name, cfg, node_name="n", owner=OWNER)
+    assert pod["metadata"]["name"] == "oci-vm-1-3f9c1a7e-a1-release-llm--phi-4"
+    c = pod["spec"]["containers"][0]
+    assert c["image"] == cfg.env.sc_run_image and c["args"][:5] == [
+        "release",
+        "--fetch-dir",
+        "/models/.fetch",
+        "--holder",
+        "llm__phi_4",
+    ]
+    assert c["args"].count("--artifact") == 2
+
+
+def test_outcome_carries_the_artifact_wait_and_speed():
+    msg = {"exit_code": 0, "artifact_wait_s": 12.5, "artifact_mb_s": 80.0}
+    outcome = pods.outcome_from_message("k", msg, container(task()), None)
+    assert (outcome.artifact_wait_s, outcome.artifact_mb_s) == (12.5, 80.0)
+    assert pods.outcome_from_message("k", {"exit_code": 0}, container(task()), None).artifact_wait_s is None
+    failed = pods.outcome_from_message(
+        "k", {"exit_code": -4, "error_msg": "ARTIFACT_TIMEOUT: x"}, container(task()), None
+    )
+    assert (failed.exit_code, failed.error_msg) == (-4, "ARTIFACT_TIMEOUT: x")

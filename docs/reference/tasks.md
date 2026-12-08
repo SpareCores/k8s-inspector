@@ -10,7 +10,7 @@ and `dbaas_tasks.py`; the task list, images, commands, timeouts and priorities a
 | `name` | string | task name, also the directory name in git and in object storage |
 | `image` | string | the legacy image reference with tag (`ghcr.io/sparecores/benchmark:main`); **hashed** |
 | `digest` | `sha256:…` | pinned multi-arch index digest; Pods use `<image>@<digest>`; **not hashed**; bumped by a weekly pull request (`controller/scripts/refresh_digests.py`; the refresh workflow dispatches CI on it) |
-| `images`, `digests` | list, map | vLLM only: the image ladder in probe order and one digest per image (`image` is the three joined with `\|`) |
+| `images`, `digests` | list, map | vLLM only: the image ladder in setup order and one digest per image (`image` is the three joined with `\|`) |
 | `entrypoint` | list | the image's ENTRYPOINT restated (Kubernetes `command` replaces it) |
 | `command` | string or null | the legacy command string, arguments of the image as in `docker run <image> <command>`; **hashed** |
 | `version_command` | string | legacy value, same semantics as `command`; run before the task, 60 s cap → `meta.version`. `sc-run` runs it with `sh -c`, so the Pod gets `entrypoint` + `version_command` as one shell-quoted line; the legacy text is not a hash input |
@@ -35,6 +35,9 @@ and `dbaas_tasks.py`; the task list, images, commands, timeouts and priorities a
 | `spot` | bool, default true | false forces on-demand for runs containing the task (`stressnglongrun`) |
 | `models_cache` | bool | mount the per-node model cache at `/models` (llm, vllm) |
 
+A group entry (`llm`, `vllm`) adds `subtasks`, `setup` and `stop_codes` and has no `timeout` of its own needed; see
+[Task groups](#task-groups). Services have their own section, [Services](#services).
+
 Eligibility rules (memory, vCPU, GPU, storage, allowlists, credits) are not catalogue fields: they come from Keeper
 (`task_block_reason_codes`), which applies sc-crawler's `inspector_rules`, as today.
 
@@ -45,8 +48,129 @@ Eligibility rules (memory, vCPU, GPU, storage, allowlists, credits) are not cata
 `str(value)`; for `transform_output` the value is the concatenated legacy source text of the transforms. vLLM's
 `image` is the three images joined with `|`. With `revision > 0`, `revision` is added as a sixth key.
 
+A subtask is a task named `<group>__<sub>` and hashes like one. Its `command` is the group's `command` followed by
+its own; when it has `artifacts`, their JSON (`[{"id", "url"}` or `{"id", "hf"[, "revision"]}`, in list order, keys sorted, no
+spaces) is a further key `artifacts`. So a new model is one new hash; a change of the group's `image` or `command`
+reruns every subtask; a change of a subtask's command, artifacts or `revision` reruns that subtask only. The digest,
+timeout, `env` and `stop_codes` are not hashed. The setup is never scheduled, so its own hash is not used. `tasks.subtask_hash(group, sub)` returns the hash of
+`<group>__<sub>` of the current catalogue; `tasks.subtask_for_model(group, model)` maps what the images print for a
+model (llm: the `model_filename`, the last path segment of the URL; vllm: the model id) to the subtask key.
+
 A golden test recomputes every task's hash and compares it with the `task_hash` values in sc-inspector-data's
 `schedule/` metas, so switching a vendor reruns nothing by itself.
+
+## Task groups
+
+An entry with `subtasks` is a group, not a task. `llm` has one subtask per GGUF model (`llm__smollm_135m`,
+`llm__qwen_0_5b`, `llm__gemma_2b`, `llm__llama_7b`, `llm__phi_4`, `llm__llama_3_3_70b`), `vllm` one per Hugging Face
+model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`, `vllm__phi_4`, `vllm__llama_70b`).
+
+| Key | Meaning |
+|---|---|
+| `subtasks` | list of `{name, command, artifacts, timeout, revision}`; `timeout` defaults to the group's. Each is the task `<group>__<name>` and carries the group's other keys (image, ladder, entrypoint, secrets, `env`, ...). They run in list order, inside the priority slot of the group, one Pod at a time |
+| `stop_codes` | exit codes of a subtask that skip the rest of the group (llm and vllm: `3`, the image's stop: the first token count failed, the vLLM stop ladder). The subtask keeps its partial output and its real exit code, final like any task's own exit code; the subtasks after it are `-2` `skipped: <key> failed` |
+| `setup` | `{command, timeout, artifacts}`: see below (`artifacts` optional) |
+
+Every subtask is scheduled, run, published and judged on its own: `schedule/<key>/meta.json`, `<key>/` in the variant
+directory, `status.tasks[]` by key. A run lists only the due subtasks in `spec.tasks`, so a run after an interruption or
+for a new model runs only what is missing. `--tasks llm` names all subtasks of the group. Keeper knows the group name:
+the controller asks it about `llm` and `vllm`, and a block of the group blocks every subtask. The group's timeouts
+count for the spot rule per subtask (`spotMaxTaskMinutes`).
+
+A run that was in flight when the split was deployed can hold results under the old keys `llm` and `vllm`. The publisher
+logs them and marks them published without rendering (nothing is written to sc-inspector-data for them); the sc-inspector-data
+migration converts the published legacy results. The old setup keys (`vllm-probe-<image>`) never match the new ones
+(`<group>-setup-<image>`), so such a run plans its subtasks with a fresh setup.
+
+### Setup
+
+The setup runs once per attempt, before the first due subtask of the group, and only when one is due. A new attempt
+(after a spot interruption) runs it again on the new node. Its container key is `<group>-setup-<image>`
+(`vllm-setup-benchmark-vllm-gpu`): with the group's image ladder (`images`) the setup is tried in the ladder's images in
+order (GPU image only on an NVIDIA node of compute capability 8.0 or higher, AVX2 image not on arm64) and the first
+image whose setup exits 0 runs every subtask of the attempt. The setup's command is the group's command plus its own
+(`--probe-only --plan-only`), with its own timeout (18 minutes). It is not a task of the data tree: its outputs stay in
+object storage and are not published. The setup may have `artifacts` like a subtask (vllm: the probe model, the same
+artifact id as `smol_135m`, so the fetcher downloads it once): `sc-run` waits for them before the setup command and releases
+them when it ends, under the holder name of its container key (`vllm-setup-benchmark-vllm-gpu`). The group env has
+`BENCHMARK_VLLM_KEEP_MODELS=1`, so the setup never downloads or deletes model files itself and leaves no config-only model
+folders in `/models`.
+
+**Setup plan.** The setup prints the plan as one JSON object on the last line of its stdout (any line that parses is
+looked at from the end; the controller reads the stdout object of the succeeded setup, like the `gpu_facts` output):
+
+```json
+{"env": {"BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": "420"}, "skip": {"unsloth/Llama-3.3-70B-Instruct-bnb-4bit": "model does not fit the memory"}}
+```
+
+- `env`: variables added to the container of every subtask of the attempt (vllm: the fixed per-run budget computed from
+  the whole model list, so a model benchmarked alone is tuned like in a full run).
+- `skip`: models that cannot run on the node, with the reason. A key is what the image calls the model (vllm: the model
+  id of the subtask's `--models`; also accepted: the subtask's name or key). The subtask is recorded `-2` with
+  `skipped: <reason>` and never gets a Pod.
+- There is no image override: the ladder picks the image.
+- A setup that succeeded without a parseable plan fails the group like a failed setup.
+
+A group whose setup failed in every image (or that has no usable image on the node) ends every due subtask with exit code
+`1` and the setup errors in `error_msg` (`setup benchmark-vllm-cpu: exit_code=4; ...`).
+
+## Artifacts and the fetcher service
+
+A subtask's `artifacts` are what it needs on the node: `{id, url}` (one file) or `{id, hf[, revision]}` (a Hugging Face
+repository). `id` is `[a-z0-9_]+` and names one artifact in the whole catalogue (the fetcher keys its files and markers by id; the catalogue rejects an id with two different specs, so ids carry the group: `llm_phi_4`, `vllm_phi_4`); a URL has no query string or fragment (the fetcher saves it as `/models/<last path
+segment>`, the name `benchmark-llm` derives); a repository is downloaded as the hub cache layout under `/models`.
+They are hashed. The image never downloads: llm runs with `--no-download --keep-models`, vllm with
+`BENCHMARK_VLLM_KEEP_MODELS=1` (set in the group's `env`, which also sets `HF_HUB_DISABLE_SHARED_BLOBS=1` so that a
+model's files live in its own folder and can be deleted whole).
+
+The `fetcher` [service](#services) downloads them. The protocol is files under the node's `/models/.fetch/` (the
+`/models` hostPath every llm/vllm Pod mounts):
+
+| File | Writer | Content |
+|---|---|---|
+| `queue/<seq:06d>-<id>--<holder>.json` | fetcher (seeded from `FETCH_QUEUE`), `sc-run` | `{seq, holder, artifact}`; processed in name order; `holder` is the container key (a subtask's name, a setup's `<group>-setup-<image>`) |
+| `<id>.ready` | fetcher | `{id, path, bytes, seconds, mb_s}` |
+| `<id>.failed` | fetcher | `{id, error}` |
+| `<id>--<holder>.release` | `sc-run` | the holder no longer needs the artifact |
+| `attempt` | fetcher | the attempt id (`FETCH_ATTEMPT`); a different one clears the queue, release and failed files |
+
+- **Seeding.** The controller cannot write the node's disk. At the first step of an attempt that has a due subtask with
+  artifacts it creates the fetcher Pod with `FETCH_QUEUE`: every artifact of the attempt's due subtasks in run order,
+  one entry per (artifact, holder). So a big model downloads while earlier, unrelated tasks run. The artifacts of a
+  group's setup come just before those of the group's first due subtask, with one holder per image of the setup's ladder
+  (the setup waits for them before any subtask of the group runs, so they must not queue behind the subtasks' models). A
+  rung that never runs never releases: the probe model stays on the node until the attempt ends.
+- **Waiting.** `sc-run exec --artifact <json> ... --fetch-dir /models/.fetch` (the Pod renderer adds them for a task with
+  artifacts) registers a missing queue entry for itself (seq 999999: after everything seeded), then waits for the
+  `<id>.ready` of each artifact, at most 2 hours (`--artifact-timeout`; the step deadline includes it). The task's command
+  starts after that: its own `timeout` counts from then, and `start` in `meta.json` is the time the command started (the wait is in `artifact_wait_s`). The time waited and the download speed (from the ready
+  markers: bytes over download seconds, MB/s of 10^6 bytes) go to `meta.json` as `artifact_wait_s` and `artifact_mb_s` (absent for a task
+  without artifacts). A `.failed` marker ends the task `-4` `ARTIFACT_FAILED: <message>`, a wait that runs out
+  `-4` `ARTIFACT_TIMEOUT: ...`; both are retried like any `-4` ([exit codes](exit-codes.md)). A `.failed` marker `insufficient disk` (the node's disk can never hold the artifact) is final: `-2` `skipped: insufficient disk`.
+  A step that runs again in the same attempt takes back its own release markers when it registers, so the fetcher downloads
+  again what it deleted after the release.
+- **Release.** `sc-run` writes `<id>--<holder>.release` when the task ends, whatever its result. When every queued
+  holder of an id has released, the fetcher deletes the artifact's files and its `.ready` (queue and release files stay,
+  so a restart of the fetcher container does not download it again). A subtask that never runs (skipped by the setup or
+  a stop code, or its group's setup failed), and one whose step ended without a message from `sc-run` (image pull
+  timeout, admission refused, deadline kill), never writes its release: the controller creates a short Pod from the `sc-run` image
+  (role `service`, `<anchor>-release-<key>`) that runs `sc-run release --holder <key> --artifact ...` as soon as it
+  records the subtask, so the files of a model nobody will use are deleted. (The queue is seeded before the setup runs;
+  a skipped subtask's artifact can already be downloaded or queued.)
+- **Disk.** The fetcher starts a download only while the free space is at least size × 1.1 + 20 GiB (size from an HTTP
+  HEAD or the Hugging Face API), otherwise it waits for releases; an artifact that cannot fit even when every ready
+  artifact is deleted is `.failed` (`insufficient disk`).
+- **Priority.** CPU request 1m; the image's ENTRYPOINT runs the loop as `chrt --idle 0 ionice -c3`, so the downloads
+  take only what the benchmark leaves.
+
+## Services
+
+`services:` lists long-lived Pods of an attempt (`name`, `image`, `digest`, `secrets`; the digest is pinned by
+`refresh_digests.py` like a task's). Today only `fetcher` (`ghcr.io/sparecores/fetcher:main`). The controller refuses to start (and a run to get its node) while a task has artifacts and the fetcher image has no digest in the catalogue. A service Pod has role
+`service`, is created on the anchor's node and owned by the anchor, runs `restartPolicy: Always`, is created before the
+first step of the attempt is planned (again if it is gone or ended) and deleted when the run moves to Releasing. It is not a step:
+it is not a "task running" and is left alone by the step Pod cleanup, but its CPU request counts for the CPU request of
+the next step Pod. Its environment: `FETCH_QUEUE`, `FETCH_ATTEMPT` (the anchor's name) and `HF_TOKEN`.
 
 ## Reruns
 

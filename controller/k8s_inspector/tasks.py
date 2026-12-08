@@ -10,19 +10,27 @@ workload_proxy, durability} that the task has, each key name (ascii) followed by
 the concatenation of the legacy `inspect.getsource` text of each transform function. A key counts as "had" when
 the legacy task object has the attribute: `command` and `image` always (None command hashes as "None"),
 `workload_proxy` and `durability` only when not None.
+A subtask (`<group>__<sub>`) hashes like any task: its `command` is the group's command plus its own, and when it
+has `artifacts`, their JSON (`artifact_specs`) joins the key set as `artifacts`.
 With `revision > 0`, `revision` joins the key set before sorting (docs say "a sixth key" without an order; no
 existing hash is affected, so this is a free choice).
 """
 
 import hashlib
+import itertools
+import json
+import os
 import re
+import shlex
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import timedelta
 from functools import cache
 from pathlib import Path
 
 import yaml
 
-from k8s_inspector.model import NodeFacts, TaskDef
+from k8s_inspector.model import Artifact, NodeFacts, ServiceDef, TaskDef
 
 # Verbatim legacy source of each transform function (`inspect.getsource` text of sc-inspector
 # inspector/transform.py `raw` and `fetch_geekbench_results`, including the trailing newline). Part of the
@@ -102,6 +110,11 @@ _PLAIN_KEYS = {
 }
 _TUPLE_KEYS = {"entrypoint", "transforms", "secrets", "collect", "large_outputs"}
 _OTHER_KEYS = {"name", "command", "image", "images", "digests", "timeout", "env", "privileges"}
+_GROUP_KEYS = {"subtasks", "setup", "stop_codes"}  # of a task entry that is a group
+_SUBTASK_KEYS = {"name", "command", "artifacts", "timeout", "revision"}
+_SETUP_KEYS = {"command", "timeout", "artifacts"}
+_ARTIFACT_KEYS = {"id", "url", "hf", "revision"}
+SUBTASK_SEPARATOR = "__"
 
 
 def _parse_duration(text: str) -> timedelta:
@@ -153,6 +166,66 @@ def _task_from_yaml(entry: dict) -> TaskDef:
     return TaskDef(**fields)
 
 
+def _artifact(task: str, item: dict) -> Artifact:
+    unknown = item.keys() - _ARTIFACT_KEYS
+    if unknown or not _NAME.fullmatch(str(item.get("id", ""))) or ("url" in item) == ("hf" in item):
+        raise ValueError(f"task {task}: bad artifact {item!r}: id and exactly one of url or hf")
+    if any(c in str(item.get("url", "")) for c in "?#"):
+        raise ValueError(f"task {task}: artifact URL without query string or fragment: {item['url']!r}")
+    return Artifact(**item)
+
+
+def _join(*commands: str | None) -> str | None:
+    return " ".join(c for c in commands if c) or None
+
+
+def _group_from_yaml(entry: dict) -> list[TaskDef]:
+    """The subtasks of a group entry in list order, then its setup task if it has one. They carry everything of the
+    group's entry (image, entrypoint, env, ...); a subtask's `timeout` defaults to the group's."""
+    group = entry["name"]
+    base = _task_from_yaml({k: v for k, v in entry.items() if k not in _GROUP_KEYS} | {"timeout": "1s"})
+    base_timeout = _parse_duration(entry["timeout"]) if "timeout" in entry else None
+    stop_codes = tuple(entry.get("stop_codes", ()))
+    result = []
+    for position, item in enumerate(entry["subtasks"]):
+        unknown = item.keys() - _SUBTASK_KEYS
+        sub = item.get("name", "")
+        if unknown or not _NAME.fullmatch(sub) or SUBTASK_SEPARATOR in sub:
+            raise ValueError(f"group {group}: bad subtask {item!r}")
+        timeout = _parse_duration(item["timeout"]) if "timeout" in item else base_timeout
+        if timeout is None:
+            raise ValueError(f"group {group}: subtask {sub} has no timeout")
+        result.append(
+            replace(
+                base,
+                name=f"{group}{SUBTASK_SEPARATOR}{sub}",
+                group=group,
+                position=position,
+                command=_join(base.command, item.get("command")),
+                timeout=timeout,
+                artifacts=tuple(_artifact(f"{group}{SUBTASK_SEPARATOR}{sub}", a) for a in item.get("artifacts", ())),
+                stop_codes=stop_codes,
+                revision=item.get("revision", base.revision),
+            )
+        )
+    if "setup" in entry:
+        setup = entry["setup"]
+        if setup.keys() - _SETUP_KEYS or not {"command", "timeout"} <= setup.keys():
+            raise ValueError(f"group {group}: setup needs command and timeout, and may have artifacts")
+        result.append(
+            replace(
+                base,
+                name=f"{group}{SUBTASK_SEPARATOR}setup",
+                group=group,
+                command=_join(base.command, setup["command"]),
+                timeout=_parse_duration(setup["timeout"]),
+                artifacts=tuple(_artifact(f"{group}{SUBTASK_SEPARATOR}setup", a) for a in setup.get("artifacts", ())),
+                setup=True,
+            )
+        )
+    return result
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """YAML loader that rejects a mapping key given twice (PyYAML keeps the last one silently)."""
 
@@ -164,27 +237,59 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def load_catalogue(path: Path = CATALOGUE_PATH) -> list[TaskDef]:
-    """Parse the YAML into TaskDefs (durations like `40m`/`26h`, `digest` optional), validating names
-    (lowercase `[a-z0-9_]`), that every transform name is in `TRANSFORM_SOURCES` and that no YAML key is
-    duplicated."""
-    entries = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)["tasks"]  # noqa: S506 (SafeLoader subclass)
-    tasks = [_task_from_yaml(entry) for entry in entries]
+def _load(path: Path) -> tuple[list[TaskDef], dict[str, ServiceDef]]:
+    doc = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506 (SafeLoader subclass)
+    tasks = []
+    for entry in doc["tasks"]:
+        tasks += _group_from_yaml(entry) if "subtasks" in entry else [_task_from_yaml(entry)]
     names = [task.name for task in tasks]
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
         raise ValueError(f"duplicate task names: {duplicates}")
-    return tasks
+    seen: dict[str, Artifact] = {}  # the fetcher keys everything by artifact id: one id, one file
+    for task in tasks:
+        for artifact in task.artifacts:
+            if seen.setdefault(artifact.id, artifact) != artifact:
+                raise ValueError(f"artifact id {artifact.id!r} of task {task.name} names two different artifacts")
+    services = {
+        e["name"]: ServiceDef(e["name"], e["image"], e.get("digest"), tuple(e.get("secrets", ())))
+        for e in doc.get("services", [])
+    }
+    return tasks, services
+
+
+def load_catalogue(path: Path = CATALOGUE_PATH) -> list[TaskDef]:
+    """Parse the YAML into TaskDefs, a group entry as its subtasks and setup (durations like `40m`/`26h`, `digest`
+    optional), validating names (lowercase `[a-z0-9_]`), that every transform name is in `TRANSFORM_SOURCES`, that no
+    YAML key is duplicated and that an artifact id names one artifact."""
+    return _load(path)[0]
+
+
+def run_order(task: TaskDef) -> tuple:
+    """Order of tasks of the same priority: by name, subtasks of a group in list order."""
+    return (task.group or task.name, task.position, task.name)
+
+
+@cache
+def _loaded() -> tuple[list[TaskDef], dict[str, ServiceDef]]:
+    return _load(CATALOGUE_PATH)
 
 
 @cache
 def _catalogue() -> tuple[TaskDef, ...]:
-    return tuple(sorted(load_catalogue(), key=lambda task: (task.priority, not task.parallel, task.name)))
+    schedulable = (t for t in _loaded()[0] if not t.setup)
+    return tuple(sorted(schedulable, key=lambda task: (task.priority, not task.parallel, *run_order(task))))
+
+
+@cache
+def _setups() -> dict[str, TaskDef]:
+    return {t.group: t for t in _loaded()[0] if t.setup}
 
 
 def all_tasks() -> list[TaskDef]:
-    """Every runnable task of the catalogue, ordered by (priority, not parallel, name). Cached. The legacy
-    `timing` task is not in the catalogue: timing files are publisher output."""
+    """Every runnable task of the catalogue (subtasks, not their groups or setups), ordered by (priority, not
+    parallel, name; subtasks in list order). Cached. The legacy `timing` task is not in the catalogue: timing
+    files are publisher output."""
     return list(_catalogue())
 
 
@@ -196,6 +301,72 @@ def get_task(name: str) -> TaskDef:
     raise KeyError(name)
 
 
+def parent_of(task: TaskDef) -> str:
+    """The name Keeper knows the task by: its group, else the task itself."""
+    return task.group or task.name
+
+
+def parent_names(names: Sequence[str]) -> list[str]:
+    """`names` as Keeper names (`parent_of`), each once, in order. An unknown name stays as it is."""
+    known = {t.name: parent_of(t) for t in _catalogue()}
+    return list(dict.fromkeys(known.get(name, name) for name in names))
+
+
+def get_setup(group: str) -> TaskDef | None:
+    """The setup task of a group, None when it has none."""
+    return _setups().get(group)
+
+
+def setup_key(setup: TaskDef, image: str) -> str:
+    """Output prefix of the setup run in a ladder image (a group without a ladder: its one image)."""
+    label = image.rsplit("/", 1)[-1].split("@", 1)[0].split(":", 1)[0]
+    return f"{setup.group}-setup-{label}"
+
+
+def setup_of_key(key: str) -> TaskDef | None:
+    """The setup task whose run has the output prefix `key`, None for any other key."""
+    for setup in _setups().values():
+        if key.startswith(f"{setup.group}-setup-"):
+            return setup
+    return None
+
+
+def get_service(name: str) -> ServiceDef:
+    return _loaded()[1][name]
+
+
+def artifact_specs(task: TaskDef) -> list[dict]:
+    """The artifacts of a task as the fetcher protocol writes them: `{"id", "url"}` or `{"id", "hf"[, "revision"]}`."""
+    return [{k: v for k, v in vars(a).items() if v is not None} for a in task.artifacts]
+
+
+def model_names(task: TaskDef) -> set[str]:
+    """What the images call the models of a subtask: file names of its URL artifacts (llm `model_filename`),
+    Hugging Face repositories and the values of its `--models` and `--model-urls` arguments (vllm model ids)."""
+    names = {os.path.basename(a.url.split("?")[0]) for a in task.artifacts if a.url}
+    names |= {a.hf for a in task.artifacts if a.hf}
+    words = shlex.split(task.command or "")
+    for flag in ("--models", "--model-urls"):
+        if flag in words:
+            values = itertools.takewhile(lambda w: not w.startswith("--"), words[words.index(flag) + 1 :])
+            names.update(os.path.basename(w) if w.startswith("http") else w for w in values)
+    return names
+
+
+def subtask_for_model(group: str, model: str) -> str | None:
+    """The key of the subtask of `group` that benchmarks `model` (an llm model file name or a vllm model id), or
+    None. The subtask's own name and key are accepted too."""
+    for task in _catalogue():
+        if task.group == group and model in (task.name, task.name.split(SUBTASK_SEPARATOR, 1)[1], *model_names(task)):
+            return task.name
+    return None
+
+
+def subtask_hash(group: str, sub: str) -> str:
+    """`task_hash` of the subtask `<group>__<sub>` of the current catalogue."""
+    return task_hash(get_task(f"{group}{SUBTASK_SEPARATOR}{sub}"))
+
+
 def task_hash(task: TaskDef) -> str:
     """Legacy-compatible hash, see the module docstring."""
     values: dict[str, object] = {
@@ -203,6 +374,8 @@ def task_hash(task: TaskDef) -> str:
         "transform_output": "".join(TRANSFORM_SOURCES[name] for name in task.transforms),
         "image": task.image,
     }
+    if task.artifacts:
+        values["artifacts"] = json.dumps(artifact_specs(task), sort_keys=True, separators=(",", ":"))
     if task.workload_proxy is not None:
         values["workload_proxy"] = task.workload_proxy
     if task.durability is not None:
@@ -235,16 +408,16 @@ def image_ref(task: TaskDef, image: str | None = None) -> str:
 
 
 def select_tasks(names: list[str]) -> list[TaskDef]:
-    """The tasks of a run: `names` (empty = every server task of the catalogue, except the DBaaS and `keeper_gated`
-    tasks, which only run when named), ordered like `all_tasks()`. Raise `ValueError` on unknown names.
-    Eligibility (Keeper block reasons, due-ness) is the planner's job."""
-    known = {task.name for task in _catalogue()}
+    """The tasks of a run: `names` (a group name stands for its subtasks; empty = every server task of the
+    catalogue, except the DBaaS and `keeper_gated` tasks, which only run when named), ordered like `all_tasks()`.
+    Raise `ValueError` on unknown names. Eligibility (Keeper block reasons, due-ness) is the planner's job."""
+    known = {task.name for task in _catalogue()} | {task.group for task in _catalogue()}
     unknown = sorted(set(names) - known)
     if unknown:
         raise ValueError(f"unknown tasks: {unknown}")
     if not names:
         return [task for task in _catalogue() if not task.dbaas and not task.keeper_gated]
-    return [task for task in _catalogue() if task.name in names]
+    return [task for task in _catalogue() if task.name in names or task.group in names]  # a group name: all subtasks
 
 
 def precheck(task: TaskDef, facts: NodeFacts) -> str | None:

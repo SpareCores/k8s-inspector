@@ -17,3 +17,14 @@ def no_keeper_cost_data(monkeypatch):
 
     monkeypatch.setattr(keeper, "ondemand_prices", lambda env, vendor, sku: {})
     monkeypatch.setattr(keeper, "server_facts", lambda env, vendor, sku: {"hypervisor": "KVM"})
+
+
+@pytest.fixture(autouse=True)
+def fetcher_digest(monkeypatch):
+    """The catalogue has no digest for the fetcher image until the image exists (DEV-1269)."""
+    from dataclasses import replace
+
+    from k8s_inspector import tasks
+
+    service = replace(tasks._loaded()[1]["fetcher"], digest="sha256:f")
+    monkeypatch.setattr(tasks, "get_service", lambda name: service)

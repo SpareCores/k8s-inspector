@@ -38,6 +38,23 @@ The anchor is the only Pod the scheduler and SCarpenter ever see for a run.
   `WhenEmpty`/`consolidateAfter: 0s` removes it. Measured on OCI: the Node is gone 79-91 s after the
   anchor is deleted and the NodeClaim 0-1 s after the Node (see [teardown time](#node-boot-and-teardown)).
 
+## Image retention in a group
+
+The kubelet keeps an image while an exited container uses it. So the controller deletes the finished step Pods before
+the next step, except for one: the most recent finished Pod of the group of the next step when its container runs the same
+image (the setup or the previous subtask). The next subtask of the group then starts without pulling the 2-20 GB image
+again, even when the kubelet's image garbage collection is under disk pressure. The Pod is deleted with the first step
+of another group or image, and at the end of the group (its last subtask done or skipped), by the same rule.
+
+## Services
+
+The fetcher service Pod ([tasks](../reference/tasks.md#artifacts-and-the-fetcher-service)) is created on the anchor's node
+before the first step of an attempt is planned, when a due subtask has artifacts, and deleted when the run moves to Releasing
+(before a `holdAfter` hold). It downloads the model files of the attempt's subtasks at idle CPU and disk priority while the
+earlier tasks run, and deletes a model when every subtask that needs it has released it. A service is no step: it is not
+`Running` in `status.tasks`, is left alone by the step Pod cleanup and holds the anchor's node like the anchor does. After
+a spot interruption the next attempt creates its own fetcher on the new node with the artifacts still due.
+
 ## Steps
 
 - Each step is a bare Pod with `spec.nodeName` set to the anchor's node: no scheduler, no SCarpenter involvement. The
@@ -45,14 +62,16 @@ The anchor is the only Pod the scheduler and SCarpenter ever see for a run.
   removes them. The controller deletes a step Pod (and its flush Pods) itself as soon as its tasks' outcomes are in
   `status.tasks` and their `status.json` is written, before the next step starts: the kubelet keeps an image while
   any container uses it, exited ones included, so a finished step's Pod would pin its images against image GC for the
-  rest of the run. Only the anchor (the `spec.holdAfter` hold included) lives until the run ends. A reconcile that
+  rest of the run (exception: [image retention](#image-retention-in-a-group)). Only the anchor (the `spec.holdAfter` hold
+  included) and the [service Pods](#services) live until the run ends. A reconcile that
   finds no step in flight deletes any step Pod still there, so a Pod the controller did not get to delete is
   collected later; a Pod of a recorded step that is gone changes nothing. The logs and outputs of finished steps are
   in object storage, not on Pods, so `kubectl logs` only works for the step in flight, during a `holdAfter` hold too.
   A step Pod requests the node's CPU minus what the other Pods on the node request, which gives it nearly all the
   cgroup weight in `kubepods.slice` ([CPU weight](node-profile.md#cpu-weight)); if the kubelet refuses that request
   (`OutOfcpu`), the controller creates the Pod once more with `cpu: 10m`.
-- A step is one serial task, or the parallel hardware-probe group (dmidecode, lshw, lscpu, lstopo, virtualization,
+- A step is one serial task (a subtask of a [group](../reference/tasks.md#task-groups) is a task: its setup is a step of
+  its own, once per attempt, before the first due subtask), or the parallel hardware-probe group (dmidecode, lshw, lscpu, lstopo, virtualization,
   nvidia_smi, gpu_facts) as one Pod with several containers. This is today's priority-0 parallel group.
 - Before launching a step the controller waits while the node has DiskPressure (see
   [disk pressure](#disk-pressure)), and it deletes the step's tasks' `manifest.json`, `result.json` and `status.json`,
@@ -60,7 +79,7 @@ The anchor is the only Pod the scheduler and SCarpenter ever see for a run.
 - Each step has its own `activeDeadlineSeconds` (pull + version + task timeout + upload + slack), memory limit,
   `hostPID` (storage only) and runtime class (GPU only).
 - The controller sequences steps and makes the adaptive decisions that need earlier results: hardware variant after
-  the probe step, GPU-first-then-CPU retry, vLLM image ladder, nvbandwidth buffer size (ported from sc-inspector).
+  the probe step, GPU-first-then-CPU retry, the image ladder of a group's setup, nvbandwidth buffer size (ported from sc-inspector).
 - The step in flight (containers, images, commands, GPU runtime) is stored in `status.step` before its Pod is created.
   A restarted controller creates or watches exactly that step; it never plans it again, so a changed catalogue or
   an adaptive decision cannot alter what a Pod already runs.

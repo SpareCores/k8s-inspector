@@ -1,25 +1,34 @@
 """Step sequencing and the adaptive decisions of a run: what Pod comes next.
 
 Owner: steps agent. Implements run-model.md "Steps" and gpu.md "k8s-inspector side"; ports sc-inspector's
-GPU-first-then-CPU retry, the vLLM image ladder (probe GPU -> CPU -> AVX2 images, benchmark on the first
-probe success, skip the GPU image below compute capability 8.0) and the nvbandwidth `-b` buffer size.
+GPU-first-then-CPU retry, the image ladder of a group's setup (vLLM: setup in the GPU, CPU and AVX2 images in
+turn, the subtasks run in the first image whose setup succeeded, the GPU image is skipped below compute capability
+8.0) and the nvbandwidth `-b` buffer size.
 
 Pure functions, no I/O. They are stateless: all state is the finished outcomes of this run, which the
-runner keeps in `status.tasks` and re-reads from object storage after a restart. Probe keys of the vLLM ladder
-are ordinary entries (`vllm-probe-<image>`).
+runner keeps in `status.tasks` and re-reads from object storage after a restart. The setup keys of a group
+(`<group>-setup-<image>`, `tasks.setup_key`) are ordinary entries.
 """
 
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
 from k8s_inspector.dbaas_bench import pgbench_env
 from k8s_inspector.model import ExitCode, NodeFacts, Reason, Step, StepContainer, TaskDef, TaskOutcome
-from k8s_inspector.tasks import all_tasks, image_ref
+from k8s_inspector.tasks import (
+    all_tasks,
+    artifact_specs,
+    get_setup,
+    image_ref,
+    run_order,
+    setup_key,
+    setup_of_key,
+    subtask_for_model,
+)
 
 PROBE_STEP_NAME = "01-probes"
-VLLM_PROBE_COMMAND = "--probe-only"
-VLLM_PROBE_TIMEOUT = timedelta(minutes=18)  # must exceed the harness /health wait
 VLLM_MIN_GPU_COMPUTE_CAP = (8, 0)  # the GPU image ships Ampere+ kernels only
 NVBANDWIDTH_BUFFER_MIB = 512
 NVBANDWIDTH_BUFFER_MIB_LOW_VRAM = 256
@@ -47,20 +56,45 @@ def probe_step(tasks: Sequence[TaskDef], *, index: int = 1) -> Step | None:
     )
 
 
-# --------------------------------------------------------------------------- vLLM image ladder
+# --------------------------------------------------------------------------- group setup and image ladder
 
 
-def vllm_label(image: str) -> str:
+@dataclass(frozen=True)
+class SetupPlan:
+    """What a group's setup printed (docs/reference/tasks.md "Task groups"): variables for every subtask and the
+    subtasks that cannot run on the node, by key with the reason."""
+
+    env: tuple[tuple[str, str], ...] = ()
+    skip: Mapping[str, str] = field(default_factory=dict)
+
+
+def parse_setup_plan(setup: TaskDef, stdout: bytes) -> SetupPlan:
+    """The plan in the setup's stdout: its last line that is a JSON object `{"env": {...}, "skip": {<model>:
+    <reason>}}`. A skip key is a model name of one subtask (`tasks.subtask_for_model`); an unknown one is ignored.
+    Raise `ValueError` when there is no such line or it is malformed."""
+    lines = [line for line in stdout.decode(errors="replace").splitlines() if line.lstrip().startswith("{")]
+    for line in reversed(lines):
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        env, skip = doc.get("env") or {}, doc.get("skip") or {}
+        if not isinstance(doc, dict) or not isinstance(env, dict) or not isinstance(skip, dict):
+            raise ValueError("the setup plan is malformed")
+        keys = {subtask_for_model(setup.group, model): str(reason) for model, reason in skip.items()}
+        return SetupPlan(tuple((str(k), str(v)) for k, v in env.items()), {k: v for k, v in keys.items() if k})
+    raise ValueError("the setup printed no plan (a JSON object on its last line)")
+
+
+def image_label(image: str) -> str:
     """Image name without registry, tag and digest: `benchmark-vllm-gpu`."""
     return image.rsplit("/", 1)[-1].split("@", 1)[0].split(":", 1)[0]
 
 
-def vllm_probe_key(image: str) -> str:
-    return f"vllm-probe-{vllm_label(image)}"
-
-
-def _vllm_rungs(task: TaskDef, facts: NodeFacts) -> list[str]:
-    """The ladder images this node can try, in order."""
+def _rungs(task: TaskDef, facts: NodeFacts) -> list[str]:
+    """The images of the task's ladder this node can try, in order (the task's own image without a ladder)."""
+    if not task.images:
+        return [task.image]
     rungs = []
     for image in task.images:
         if "benchmark-vllm-gpu" in image:
@@ -74,41 +108,74 @@ def _vllm_rungs(task: TaskDef, facts: NodeFacts) -> list[str]:
     return rungs
 
 
-def _vllm_step(task: TaskDef, image: str, *, probe: bool, index: int) -> Step:
-    use_gpu = "benchmark-vllm-gpu" in image
-    key = vllm_probe_key(image) if probe else task.name
-    container = StepContainer(
-        key=key,
-        task=task,
-        image=image_ref(task, image),
-        command=VLLM_PROBE_COMMAND if probe else None,
-        timeout=VLLM_PROBE_TIMEOUT if probe else None,
-        env=(("BENCHMARK_VLLM_MODE", "gpu" if use_gpu else "cpu"),),
-    )
-    return Step(index=index, name=f"{index:02d}-{key}", containers=(container,), gpu_runtime=use_gpu)
+def _mode_env(task: TaskDef, image: str) -> tuple[tuple[str, str], ...]:
+    return (("BENCHMARK_VLLM_MODE", "gpu" if "benchmark-vllm-gpu" in image else "cpu"),) if task.images else ()
 
 
-def _vllm_next(task: TaskDef, finished: Mapping[str, TaskOutcome], facts: NodeFacts, index: int) -> Step | None:
-    """Probe the next ladder image, or run the benchmark on the first image whose probe succeeded."""
-    for image in _vllm_rungs(task, facts):
-        probe = finished.get(vllm_probe_key(image))
-        if probe is None:
-            return _vllm_step(task, image, probe=True, index=index)
-        if probe.exit_code == 0:
-            return _vllm_step(task, image, probe=False, index=index)
+def _ref(task: TaskDef, image: str) -> str:
+    return image_ref(task, image if task.images else None)
+
+
+def _step(task: TaskDef, image: str, key: str, env: tuple[tuple[str, str], ...], index: int) -> Step:
+    container = StepContainer(key=key, task=task, image=_ref(task, image), env=(*_mode_env(task, image), *env))
+    use_gpu = "benchmark-vllm-gpu" in image if task.images else False
+    return Step(index=index, name=f"{index:02d}-{key.replace('_', '-')}", containers=(container,), gpu_runtime=use_gpu)
+
+
+def setup_step(setup: TaskDef, finished: Mapping[str, TaskOutcome], facts: NodeFacts, index: int) -> Step | None:
+    """The setup in the next image of its ladder that has no outcome yet, None once an image succeeded or every
+    image failed. `finished` must hold the outcomes of this attempt only: the verdict is the node's."""
+    for image in _rungs(setup, facts):
+        outcome = finished.get(setup_key(setup, image))
+        if outcome is None:
+            return _step(setup, image, setup_key(setup, image), (), index)
+        if outcome.exit_code == 0:
+            return None
     return None
 
 
-def vllm_ladder_failure(task: TaskDef, finished: Mapping[str, TaskOutcome], facts: NodeFacts) -> str | None:
-    """The error message for `task` when every ladder image was probed and failed (or none can run here),
-    else None. `next_step` skips such a task; the runner records the message as its failure."""
-    if _vllm_next(task, finished, facts, 0) is not None:
+def setup_image(setup: TaskDef, finished: Mapping[str, TaskOutcome], facts: NodeFacts) -> str | None:
+    """The first image whose setup succeeded (the subtasks run in it), None while none did."""
+    for image in _rungs(setup, facts):
+        outcome = finished.get(setup_key(setup, image))
+        if outcome is None:
+            return None
+        if outcome.exit_code == 0:
+            return image
+    return None
+
+
+def setup_failure(setup: TaskDef, finished: Mapping[str, TaskOutcome], facts: NodeFacts) -> str | None:
+    """The error message for the group when every image of the ladder was tried and failed (or none can run here),
+    else None. The runner records it as the failure of every due subtask."""
+    if setup_step(setup, finished, facts, 0) is not None or setup_image(setup, finished, facts) is not None:
         return None
     errors = []
-    for image in _vllm_rungs(task, facts):
-        probe = finished[vllm_probe_key(image)]
-        errors.append(f"probe {vllm_label(image)}: {probe.error_msg or f'exit_code={probe.exit_code}'}")
-    return "; ".join(errors) or "No vLLM image passed startup probe"
+    for image in _rungs(setup, facts):
+        outcome = finished[setup_key(setup, image)]
+        errors.append(f"setup {image_label(image)}: {outcome.error_msg or f'exit_code={outcome.exit_code}'}")
+    return "; ".join(errors) or "No image passed the setup"
+
+
+def fetch_queue(due: Sequence[TaskDef]) -> list[dict]:
+    """FETCH_QUEUE of the fetcher Pod: every artifact of the due tasks, in the order they run, one entry per
+    (artifact, holder): `{"seq": n, "holder": <container key>, "artifact": {...}}`. The artifacts of a group's setup
+    come just before those of its first due subtask, one holder per image of the setup's ladder (the setup waits for
+    them before any subtask of the group runs)."""
+    queue = []
+
+    def add(holder: str, task: TaskDef) -> None:
+        for spec in artifact_specs(task):
+            queue.append({"seq": len(queue) + 1, "holder": holder, "artifact": spec})
+
+    groups = set()
+    for task in sorted(due, key=lambda t: (t.priority, *run_order(t))):
+        setup = get_setup(task.group) if task.group and task.group not in groups else None
+        groups.add(task.group)
+        for image in (setup.images or (setup.image,)) if setup else ():
+            add(setup_key(setup, image), setup)
+        add(task.name, task)
+    return queue
 
 
 # --------------------------------------------------------------------------- sequencing
@@ -126,31 +193,38 @@ def next_step(
     *,
     index: int,
     database: dict | None = None,
+    plans: Mapping[str, SetupPlan] | None = None,
 ) -> Step | None:
     """The next step Pod, or None when nothing is left.
 
     `remaining`: selected tasks without a finished outcome, serial ones only (the probe step is handled by
-    `probe_step`), any order. `finished`: outcomes of this run by container key (includes probes and vLLM
-    probe keys). Picks the lowest priority; applies the adaptive rules:
-    - vllm: next unprobed ladder image as a probe container (`--probe-only`, key `vllm-probe-<image>`);
-      after the first probe success the full benchmark step with that image; none succeeded -> None and the
-      runner records the failure; GPU image skipped when `facts.gpu_compute_cap` < (8, 0) or no GPU.
+    `probe_step`), any order. `finished`: outcomes of this run by container key (includes the setup keys of this
+    attempt). Picks the lowest priority; applies the adaptive rules:
+    - a subtask of a group with a setup: the setup first (next untried image of its ladder, key
+      `<group>-setup-<image>`); after the first success the subtask in that image with the setup's variables
+      (`plans[group].env`); none succeeded -> skipped, the runner records the failure; the vLLM GPU image is
+      skipped when `facts.gpu_compute_cap` < (8, 0) or no GPU.
     - nvbandwidth: command with `-b <MiB>` derived from `facts.gpu_vram_mib`.
     - GPU types: `gpu_runtime=True` for every step; `GPU_VRAM_MIB`/`GPU_COMPUTE_CAP` env where the legacy
       passed them.
     - a DBaaS task (`database` is `RunSpec.database`): the benchmark's variables for that database (`dbaas_bench`).
-    `storage` (priority inf) is always last. `index` numbers the Pod (`NN-<task>`).
+    `storage` (priority inf) is always last. Subtasks of a group run in list order.
+    `index` numbers the Pod (`NN-<task>`).
 
-    A vLLM task whose ladder failed is skipped (not a reason to stop the run); the runner asks
-    `vllm_ladder_failure` for its error. The legacy passed `GPU_VRAM_MIB`/`GPU_COMPUTE_CAP` to the inspector
+    A group whose setup failed is skipped (not a reason to stop the run); the runner asks
+    `setup_failure` for its error. The legacy passed `GPU_VRAM_MIB`/`GPU_COMPUTE_CAP` to the inspector
     process, never to a task container, so no such env is emitted."""
     # Host-PID tasks (storage) last: they may unmount and overwrite free disks.
-    for task in sorted(remaining, key=lambda t: (t.priority, "host_pid" in t.privileges, t.name)):
-        if task.images:
-            step = _vllm_next(task, finished, facts, index)
-            if step is None:
+    for task in sorted(remaining, key=lambda t: (t.priority, "host_pid" in t.privileges, *run_order(t))):
+        setup = get_setup(task.group) if task.group else None
+        if setup:
+            if step := setup_step(setup, finished, facts, index):
+                return step
+            image = setup_image(setup, finished, facts)
+            if image is None:
                 continue
-            return step
+            plan = (plans or {}).get(task.group, SetupPlan())
+            return _step(task, image, task.name, plan.env, index)
         command = nvbandwidth_command(facts.gpu_vram_mib) if task.name == "nvbandwidth" else None
         env = pgbench_env(database, facts.vcpus) if task.dbaas and database else ()  # DBaaS: what and how hard to drive
         container = replace(_container(task), command=command, env=env)
@@ -187,11 +261,12 @@ def retry_without_gpu(step: Step, outcomes: Mapping[str, TaskOutcome]) -> Step |
 
 
 def task_of(key: str) -> TaskDef | None:
-    """The catalogue task of a container key (vLLM probe keys belong to the vllm task), None when unknown."""
+    """The catalogue task of a container key (the setup keys of a group belong to its setup task), None when
+    unknown."""
     for task in all_tasks():
-        if task.name == key or key in {vllm_probe_key(image) for image in task.images}:
+        if task.name == key:
             return task
-    return None
+    return setup_of_key(key)
 
 
 def to_status(step: Step) -> dict:

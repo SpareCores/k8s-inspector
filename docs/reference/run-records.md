@@ -216,7 +216,7 @@ Definitions, per attempt (`start` is `api_start`):
 | `backfill` | `false` |
 
 `task_cost`, one line per task execution that ran on a node of the run that has a `price` (the latest execution of each task, like
-`useful_s`), including failed ones and the vLLM probes (`vllm-probe-<image>`); a task that never started (no node, precheck, written off before it ran: start and
+`useful_s`), including failed ones and the setup runs (`<group>-setup-<image>`); a task that never started (no node, precheck, written off before it ran: start and
 end are the same moment) has none:
 
 | Field | Value |
