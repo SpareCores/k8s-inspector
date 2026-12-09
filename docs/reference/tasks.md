@@ -10,6 +10,7 @@ and `dbaas_tasks.py`; the task list, images, commands, timeouts and priorities a
 | `name` | string | task name, also the directory name in git and in object storage |
 | `image` | string | the legacy image reference with tag (`ghcr.io/sparecores/benchmark:main`); **hashed** |
 | `digest` | `sha256:…` | pinned multi-arch index digest; Pods use `<image>@<digest>`; **not hashed**; bumped by a weekly pull request (`controller/scripts/refresh_digests.py`; the refresh workflow dispatches CI on it) |
+| `hash_image` | string | optional: hashed instead of `image` (the legacy reference, vLLM: the legacy images joined with `\|`); Pods still pull `image`/`images`; subtasks inherit it |
 | `images`, `digests` | list, map | vLLM only: the image ladder in setup order and one digest per image (`image` is the three joined with `\|`) |
 | `entrypoint` | list | the image's ENTRYPOINT restated (Kubernetes `command` replaces it) |
 | `command` | string or null | the legacy command string, arguments of the image as in `docker run <image> <command>`; **hashed** |
@@ -46,7 +47,9 @@ Eligibility rules (memory, vCPU, GPU, storage, allowlists, credits) are not cata
 `task_hash` is reproduced byte for byte: SHA-1 over the sorted keys of
 `{command, transform_output, image, workload_proxy, durability}` that the task has, each key name followed by
 `str(value)`; for `transform_output` the value is the concatenated legacy source text of the transforms. vLLM's
-`image` is the three images joined with `|`. With `revision > 0`, `revision` is added as a sixth key.
+`image` is the three images joined with `|`. When the task has `hash_image`, that string is hashed as `image`
+instead, so `image` can move to a frozen tag without a rerun (for vLLM the value is the legacy three images joined with
+`|`). With `revision > 0`, `revision` is added as a sixth key.
 
 A subtask is a task named `<group>__<sub>` and hashes like one. Its `command` is the group's `command` followed by
 its own; when it has `artifacts`, their JSON (`[{"id", "url"}` or `{"id", "hf"[, "revision"]}`, in list order, keys sorted, no

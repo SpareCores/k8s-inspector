@@ -153,7 +153,7 @@ class ServiceDef:
 class TaskDef:
     """One benchmark task of the catalogue (tasks.md "Fields"). Mirrors sc-inspector's `Task`/`DockerTask`.
 
-    Hash inputs (see `tasks.task_hash`): `command`, `transforms` (their legacy source text), `image`,
+    Hash inputs (see `tasks.task_hash`): `command`, `transforms` (their legacy source text), `hash_image or image`,
     `workload_proxy`, `durability`, and `revision` when > 0. Nothing else may change a hash.
 
     `command` and `version_command` are legacy values: arguments appended to `entrypoint` as in
@@ -164,6 +164,7 @@ class TaskDef:
     image: str  # legacy reference with tag, HASHED. vLLM: the three images joined with "|"
     command: str | None  # legacy command string, HASHED. None is hashed as "None"
     timeout: timedelta
+    hash_image: str | None = None  # hashed instead of `image` when set: the legacy reference (vLLM: joined with "|")
     digest: str | None = None  # "sha256:...", pins the Pod image, NOT hashed
     images: tuple[str, ...] = ()  # vLLM image ladder in order; empty for every other task
     image_digests: dict[str, str] = field(default_factory=dict)  # ladder: image reference -> digest, NOT hashed

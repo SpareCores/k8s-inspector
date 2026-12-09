@@ -53,6 +53,26 @@ def test_hash_ignores_non_hashed_fields():
     assert tasks.task_hash(changed) == tasks.task_hash(task)
 
 
+def test_hash_image_keeps_the_hash_when_image_moves_to_a_frozen_tag():
+    redis = tasks.get_task("redis")
+    frozen = TaskDef(**{**redis.__dict__, "image": redis.image.split(":")[0] + ":frozen-1", "hash_image": redis.image})
+    assert tasks.task_hash(frozen) == LEGACY_HASHES["redis"]
+    assert tasks.image_ref(TaskDef(**{**frozen.__dict__, "digest": "sha256:abc"})).startswith(frozen.image + "@")
+    assert tasks.task_hash(TaskDef(**{**frozen.__dict__, "hash_image": None})) != LEGACY_HASHES["redis"]
+
+
+def test_hash_image_works_for_the_vllm_ladder_and_its_subtasks(tmp_path):
+    ladder = tasks.get_task("vllm__smol_135m")
+    frozen_images = tuple(f"{i.split(':')[0]}:frozen-1" for i in ladder.images)
+    frozen = TaskDef(**{**ladder.__dict__, "images": frozen_images, "image": "|".join(frozen_images)})
+    assert tasks.task_hash(frozen) != tasks.task_hash(ladder)
+    assert tasks.task_hash(TaskDef(**{**frozen.__dict__, "hash_image": ladder.image})) == tasks.task_hash(ladder)
+
+    plain = load_group(tmp_path)
+    moved = load_group(tmp_path, GROUP.replace("image: x/g:main", "image: x/g:frozen\n    hash_image: x/g:main"))
+    assert {n: tasks.task_hash(t) for n, t in moved.items()} == {n: tasks.task_hash(t) for n, t in plain.items()}
+
+
 def test_order_is_priority_then_parallel_then_name():
     names = [task.name for task in tasks.all_tasks()]
     assert names[:6] == ["dmidecode", "gpu_facts", "lscpu", "lshw", "lstopo", "nvidia_smi"]
@@ -173,6 +193,7 @@ def test_image_ref(tmp_path):
         ("{name: a, image: i, command: c}", "timeout is required"),
         ("{name: a, image: i, command: c, timeout: 1m, host_network: 'false'}", "host_network must be true or false"),
         ("{name: a, image: i, command: c, timeout: 1m, host_network: 0}", "host_network must be true or false"),
+        ("{name: a, image: i, command: c, timeout: 1m, hash_image: [i]}", "hash_image must be a string"),
         ("{name: a, image: i, command: c, timeout: 1m, host_network: false, parallel: true}", "combined with parallel"),
     ],
 )

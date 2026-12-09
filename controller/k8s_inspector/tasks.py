@@ -90,6 +90,7 @@ _SECONDS = {"s": 1, "m": 60, "h": 3600}
 # YAML keys that are copied as they are; the others are converted in `_task_from_yaml`.
 _PLAIN_KEYS = {
     "digest",
+    "hash_image",
     "version_command",
     "priority",
     "parallel",
@@ -153,6 +154,8 @@ def _task_from_yaml(entry: dict) -> TaskDef:
     else:
         raise ValueError(f"task {name}: image or images is required")
 
+    if "hash_image" in fields and not isinstance(fields["hash_image"], str):
+        raise ValueError(f"task {name}: hash_image must be a string, not {fields['hash_image']!r}")
     if "host_network" in fields and not isinstance(fields["host_network"], bool):
         raise ValueError(f"task {name}: host_network must be true or false, not {fields['host_network']!r}")
     if fields.get("host_network") is False and fields.get("parallel"):
@@ -372,7 +375,7 @@ def task_hash(task: TaskDef) -> str:
     values: dict[str, object] = {
         "command": task.command,
         "transform_output": "".join(TRANSFORM_SOURCES[name] for name in task.transforms),
-        "image": task.image,
+        "image": task.hash_image or task.image,
     }
     if task.artifacts:
         values["artifacts"] = json.dumps(artifact_specs(task), sort_keys=True, separators=(",", ":"))
