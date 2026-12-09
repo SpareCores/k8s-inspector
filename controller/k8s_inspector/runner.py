@@ -1403,14 +1403,12 @@ class Runner(DbaasMixin):
         if not names:
             return False
         try:
-            blocked = self._keeper_cache.get(
-                self._cfg().env, tasks.parent_names([t.name for t in tasks.all_tasks() if not t.dbaas])
-            )
+            blocked = self._keeper_cache.get(self._cfg().env, [t.name for t in tasks.all_tasks() if not t.dbaas])
         except Exception:
             log.warning("run %s: cannot check its eligibility, Keeper is not reachable", run.name, exc_info=True)
             return False
         reasons = blocked.get(run.spec.vendor, {}).get(run.spec.sku)  # None: not ACTIVE
-        if reasons is not None and not all(name in reasons for name in tasks.parent_names(names)):
+        if reasons is not None and not all(name in reasons for name in names):
             return False
         self._delete_run_claims(run, live)
         if done or any(a.node for a in run.status.attempts):

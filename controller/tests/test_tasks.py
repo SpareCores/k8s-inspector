@@ -336,12 +336,11 @@ def test_models_map_to_subtask_keys():
     assert tasks.subtask_hash("llm", "gemma_2b") == tasks.task_hash(tasks.get_task("llm__gemma_2b"))
 
 
-def test_select_tasks_expands_groups_and_keeper_uses_group_names():
+def test_select_tasks_expands_groups():
     assert [t.name for t in tasks.select_tasks(["llm"])] == [t.name for t in tasks.all_tasks() if t.group == "llm"]
     assert [t.name for t in tasks.select_tasks(["llm__phi_4", "membench"])] == ["membench", "llm__phi_4"]
     assert "llm__phi_4" in {t.name for t in tasks.select_tasks([])}
     assert "llm__setup" not in {t.name for t in tasks.all_tasks()} and not tasks.all_tasks()[0].setup
-    assert tasks.parent_names(["llm__phi_4", "llm__gemma_2b", "vllm__phi_4", "membench"]) == ["llm", "vllm", "membench"]
 
 
 def test_setup_keys_and_fetcher_service():

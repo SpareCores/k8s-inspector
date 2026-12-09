@@ -516,17 +516,58 @@ def test_a_skipped_subtask_is_final_until_its_hash_changes(kube, keeper_skus):
     assert plan(kube, auto_config(), stored) == []
 
 
-def test_keeper_is_asked_with_group_names_and_blocks_a_group_for_all_its_subtasks(kube, monkeypatch):
+def test_keeper_is_asked_with_subtask_names_and_blocks_a_group_for_all_its_subtasks(kube, monkeypatch):
     asked = []
 
     def answer(env, names):
         asked.append(names)
-        return {"oci": {"s1": {"llm": ["KEEPER_MEMORY"]}}}
+        return {"oci": {"s1": {name: ["KEEPER_MEMORY"] for name in names if name.startswith("llm__")}}}
 
     monkeypatch.setattr(keeper, "active_servers_block_reasons", answer)
     (planned,) = plan(kube, auto_config(), {})
-    assert "llm" in asked[0] and "vllm" in asked[0] and not any("__" in n for n in asked[0])
+    assert "llm__phi_4" in asked[0] and "vllm__phi_4" in asked[0] and "llm" not in asked[0] and "vllm" not in asked[0]
     assert "vllm__phi_4" in planned.tasks and not any(t.startswith("llm__") for t in planned.tasks)
+
+
+def test_a_blocked_subtask_is_not_planned_while_its_siblings_are(kube, keeper_skus):
+    keeper_skus["oci"]["s1"] = {"vllm__llama_70b": ["No GPUs available."]}
+    (planned,) = plan(kube, auto_config(), {})
+    assert "vllm__llama_70b" not in planned.tasks
+    assert "vllm__phi_4" in planned.tasks and "llm__phi_4" in planned.tasks
+
+
+def _block(monkeypatch, *blocked):
+    monkeypatch.setattr(
+        keeper,
+        "block_reasons",
+        lambda env, vendor, skus, names: {skus[0]: {n: ["No GPUs available."] for n in blocked}},
+    )
+
+
+def test_a_named_group_leaves_out_its_blocked_subtasks(kube, monkeypatch):
+    _block(monkeypatch, "vllm__llama_70b")
+    run = planner.force_run(kube, make_config(), "oci", "sku", tasks=["vllm", "membench"], force=False)
+    assert "vllm__llama_70b" not in run.spec.tasks and "vllm__phi_4" in run.spec.tasks and "membench" in run.spec.tasks
+
+
+def test_a_named_subtask_that_is_blocked_refuses_the_run(kube, monkeypatch):
+    _block(monkeypatch, "vllm__llama_70b")
+    with pytest.raises(ValueError, match="vllm__llama_70b: No GPUs available"):
+        planner.force_run(kube, make_config(), "oci", "sku", tasks=["vllm__llama_70b", "vllm__phi_4"], force=False)
+    assert kube.objects == {}
+
+
+def test_a_named_group_with_every_subtask_blocked_refuses_the_run(kube, monkeypatch):
+    _block(monkeypatch, *(t.name for t in all_tasks() if t.group == "vllm"))
+    with pytest.raises(ValueError, match="Keeper blocks tasks"):
+        planner.force_run(kube, make_config(), "oci", "sku", tasks=["vllm"], force=False)
+
+
+def test_force_run_asks_keeper_with_subtask_names(kube, monkeypatch):
+    asked = []
+    monkeypatch.setattr(keeper, "block_reasons", lambda env, vendor, skus, names: asked.append(names) or {"sku": {}})
+    planner.force_run(kube, make_config(), "oci", "sku", tasks=["llm__phi_4", "membench"], force=False)
+    assert asked == [["membench", "llm__phi_4"]]
 
 
 def test_keeper_gated_task_runs_only_when_keeper_allows_it(kube, keeper_skus):

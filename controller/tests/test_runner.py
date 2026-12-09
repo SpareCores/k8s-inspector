@@ -3179,6 +3179,34 @@ def test_a_run_with_one_task_left_after_keeper_blocks_another_goes_on(h, keeper_
     assert h.run.status.phase == RunPhase.PROVISIONING
 
 
+def _stuck_vllm_run(h):
+    h.cluster.provision_enabled = False
+    h.start(["vllm__phi_4", "vllm__llama_70b"])
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+
+
+def test_a_run_goes_on_when_keeper_blocks_only_one_subtask_of_its_group(h, keeper_answer):
+    _stuck_vllm_run(h)
+    keeper_answer["oci"]["VM.Standard.E5.Flex.2-16"] = {"vllm__llama_70b": ["No GPUs available."]}
+    h.runner = h.new_runner()
+    h.clock.advance(minutes=11)
+    h.runner.reconcile(h.name)
+    assert h.run.status.phase == RunPhase.PROVISIONING
+
+
+def test_a_run_is_dropped_when_keeper_blocks_every_subtask_of_it(h, keeper_answer):
+    _stuck_vllm_run(h)
+    keeper_answer["oci"]["VM.Standard.E5.Flex.2-16"] = {
+        "vllm__phi_4": ["Insufficient memory (8.0 GB minimum)."],
+        "vllm__llama_70b": ["No GPUs available."],
+    }
+    h.runner = h.new_runner()
+    h.clock.advance(minutes=11)
+    h.runner.reconcile(h.name)
+    assert h.kube.list("benchmarkrun") == []  # no finished task or node: deleted, nothing recorded
+
+
 def test_a_forced_run_skips_the_keeper_check(h, keeper_answer, keeper_asks):
     keeper_answer["oci"].clear()
     _stuck_without_node(h, force=True)

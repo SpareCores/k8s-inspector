@@ -173,7 +173,7 @@ def force_run(
     selected = _select(tasks or [])
     names = [task.name for task in selected]
     if not force:
-        _check_keeper(cfg, vendor, sku, names)
+        names = _check_keeper(cfg, vendor, sku, selected, set(tasks or []))
         check_vendor_budget(kube, cfg, vendor, crd.list_runs(kube))
 
     return _create_run(kube, cfg, vendor, sku, names, force=force, capacity=capacity, hold_after=hold_after)
@@ -217,14 +217,26 @@ def _select(names: list[str]) -> list[TaskDef]:
     return selected
 
 
-def _check_keeper(cfg: Config, vendor: str, sku: str, names: list[str]) -> None:
+def _check_keeper(cfg: Config, vendor: str, sku: str, selected: list[TaskDef], requested: set[str]) -> list[str]:
+    """The names of `selected` to run. A blocked task refuses the run, except a subtask of a group the user named
+    (`requested`) while another subtask of it is not blocked: those are dropped and logged."""
+    names = [task.name for task in selected]
     try:
-        blocked = keeper.block_reasons(cfg.env, vendor, [sku], tasks.parent_names(names))[sku]
+        blocked = keeper.block_reasons(cfg.env, vendor, [sku], names)[sku]
     except Exception as e:  # any Keeper failure (HTTP, network, key file, bad JSON) is a clean error, not a traceback
         raise ValueError(f"cannot check eligibility with Keeper: {e} (use --force to skip the check)") from e
-    if blocked:
-        details = "; ".join(f"{name}: {', '.join(reasons)}" for name, reasons in sorted(blocked.items()))
+    named_groups = {task.group for task in selected if task.group in requested}
+    dropped = {name: blocked[name] for name in names if name in blocked and tasks.get_task(name).group in named_groups}
+    for group in named_groups:
+        if all(task.name in dropped for task in selected if task.group == group):
+            dropped = {name: why for name, why in dropped.items() if tasks.get_task(name).group != group}
+    refused = {name: why for name, why in blocked.items() if name not in dropped}
+    if refused:
+        details = "; ".join(f"{name}: {', '.join(reasons)}" for name, reasons in sorted(refused.items()))
         raise ValueError(f"Keeper blocks tasks for {vendor}/{sku} ({details}); use --force to skip the check")
+    if dropped:
+        log.info("run for %s/%s leaves out subtasks Keeper blocks: %s", vendor, sku, ", ".join(sorted(dropped)))
+    return [name for name in names if name not in dropped]
 
 
 KEEPER_CACHE_SECONDS = 30 * 60
@@ -808,15 +820,15 @@ def _due_tasks(
     now: datetime,
 ) -> dict[str, str] | None:
     """`{task name: why it is due}` of a SKU whose `schedule/<task>/meta.json` are `metas`, `blocked` the Keeper
-    reasons by the name Keeper knows (`tasks.parent_of`: a subtask is blocked like its group) and `newest` its newest
-    variant and the tasks that variant has (`NEW_VARIANT`); empty when nothing is due, None when a meta is
+    reasons by task name (a subtask is blocked on its own; Keeper applies its group's rules and its own) and `newest`
+    its newest variant and the tasks that variant has (`NEW_VARIANT`); empty when nothing is due, None when a meta is
     damaged (the SKU is skipped)."""
     no_gpu = GPU_PROBE_TASK in blocked
     variant, present = newest
     first_seen, first_seen_read = None, False  # read at most once, and only when a task needs it
     due = {}
     for task in server_tasks:
-        if tasks.parent_of(task) in blocked or (task.gpu and no_gpu):
+        if task.name in blocked or (task.gpu and no_gpu):
             continue
         meta = metas.get(task.name)
         try:
@@ -912,7 +924,7 @@ def plan_cycle(
 
     server_tasks = [task for task in tasks.all_tasks() if not task.dbaas]
     try:
-        blocked = (keeper_cache or KeeperCache()).get(cfg.env, tasks.parent_names([task.name for task in server_tasks]))
+        blocked = (keeper_cache or KeeperCache()).get(cfg.env, [task.name for task in server_tasks])
     except Exception:
         log.exception("autoPlan skips the cycle: Keeper is not reachable")
         return []

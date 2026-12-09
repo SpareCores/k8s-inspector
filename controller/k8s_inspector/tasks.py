@@ -22,7 +22,6 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
 from functools import cache
@@ -299,17 +298,6 @@ def get_task(name: str) -> TaskDef:
         if task.name == name:
             return task
     raise KeyError(name)
-
-
-def parent_of(task: TaskDef) -> str:
-    """The name Keeper knows the task by: its group, else the task itself."""
-    return task.group or task.name
-
-
-def parent_names(names: Sequence[str]) -> list[str]:
-    """`names` as Keeper names (`parent_of`), each once, in order. An unknown name stays as it is."""
-    known = {t.name: parent_of(t) for t in _catalogue()}
-    return list(dict.fromkeys(known.get(name, name) for name in names))
 
 
 def get_setup(group: str) -> TaskDef | None:
