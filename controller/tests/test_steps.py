@@ -6,7 +6,7 @@ import pytest
 from k8s_inspector import steps, tasks
 from k8s_inspector.model import NodeFacts, TaskDef, TaskOutcome
 
-GPU, CPU, AVX2 = (f"ghcr.io/sparecores/benchmark-vllm-{n}:main" for n in ("gpu", "cpu", "cpu-avx2"))
+GPU, CPU, AVX2 = (f"ghcr.io/sparecores/benchmark-vllm-{n}:vllm-0.27.1" for n in ("gpu", "cpu", "cpu-avx2"))
 
 
 @pytest.fixture(autouse=True)
