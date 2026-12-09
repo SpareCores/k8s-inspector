@@ -76,7 +76,9 @@ directory, `status.tasks[]` by key. A run lists only the due subtasks in `spec.t
 for a new model runs only what is missing. `--tasks llm` names all subtasks of the group. The controller asks Keeper
 about every subtask by its full name (`llm__phi_4`); Keeper applies the rules of the group and the rules written for the
 subtask, so a block of the group blocks every subtask, and a block of one subtask leaves its siblings planned. A group's
-setup runs once per attempt when at least one of its subtasks is in the run. The group's timeouts
+setup runs once per attempt when at least one of its subtasks is in the run. A manual run without `--force` that
+names a group (`--tasks vllm`) leaves out the group's blocked subtasks (logged); it is refused only when a task or
+subtask named on its own is blocked, or when every subtask of a named group is. The group's timeouts
 count for the spot rule per subtask (`spotMaxTaskMinutes`).
 
 A run that was in flight when the split was deployed can hold results under the old keys `llm` and `vllm`. The publisher

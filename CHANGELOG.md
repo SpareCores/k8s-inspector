@@ -6,7 +6,8 @@ Changes that can affect benchmark results or how to read them, newest first, one
 
 Keeper is now asked about each llm and vllm subtask by its full name (`vllm__llama_70b`), not only about the group, so it can block a single model (DEV-1269). Until Keeper has a rule for a subtask it answers with the group's rules, so nothing changes at deploy time.
 
-- A blocked subtask is no longer planned while its siblings still are, and its group's setup runs only when at least one subtask of the group is in the run.
+- A blocked subtask is no longer planned while its siblings still are.
+- A manual run (not forced) that names a group (`--tasks vllm`) leaves the group's blocked subtasks out and logs them; it is refused only when a named task or subtask is blocked, or every subtask of a named group is.
 - No task hash changes, so nothing reruns because of this.
 
 ## 2026-12-03

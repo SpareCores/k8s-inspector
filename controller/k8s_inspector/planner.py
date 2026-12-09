@@ -173,7 +173,7 @@ def force_run(
     selected = _select(tasks or [])
     names = [task.name for task in selected]
     if not force:
-        _check_keeper(cfg, vendor, sku, names)
+        names = _check_keeper(cfg, vendor, sku, selected, set(tasks or []))
         check_vendor_budget(kube, cfg, vendor, crd.list_runs(kube))
 
     return _create_run(kube, cfg, vendor, sku, names, force=force, capacity=capacity, hold_after=hold_after)
@@ -217,14 +217,26 @@ def _select(names: list[str]) -> list[TaskDef]:
     return selected
 
 
-def _check_keeper(cfg: Config, vendor: str, sku: str, names: list[str]) -> None:
+def _check_keeper(cfg: Config, vendor: str, sku: str, selected: list[TaskDef], requested: set[str]) -> list[str]:
+    """The names of `selected` to run. A blocked task refuses the run, except a subtask of a group the user named
+    (`requested`) while another subtask of it is not blocked: those are dropped and logged."""
+    names = [task.name for task in selected]
     try:
         blocked = keeper.block_reasons(cfg.env, vendor, [sku], names)[sku]
     except Exception as e:  # any Keeper failure (HTTP, network, key file, bad JSON) is a clean error, not a traceback
         raise ValueError(f"cannot check eligibility with Keeper: {e} (use --force to skip the check)") from e
-    if blocked:
-        details = "; ".join(f"{name}: {', '.join(reasons)}" for name, reasons in sorted(blocked.items()))
+    named_groups = {task.group for task in selected if task.group in requested}
+    dropped = {name: blocked[name] for name in names if name in blocked and tasks.get_task(name).group in named_groups}
+    for group in named_groups:
+        if all(task.name in dropped for task in selected if task.group == group):
+            dropped = {name: why for name, why in dropped.items() if tasks.get_task(name).group != group}
+    refused = {name: why for name, why in blocked.items() if name not in dropped}
+    if refused:
+        details = "; ".join(f"{name}: {', '.join(reasons)}" for name, reasons in sorted(refused.items()))
         raise ValueError(f"Keeper blocks tasks for {vendor}/{sku} ({details}); use --force to skip the check")
+    if dropped:
+        log.info("run for %s/%s leaves out subtasks Keeper blocks: %s", vendor, sku, ", ".join(sorted(dropped)))
+    return [name for name in names if name not in dropped]
 
 
 KEEPER_CACHE_SECONDS = 30 * 60
