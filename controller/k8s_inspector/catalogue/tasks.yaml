@@ -318,7 +318,7 @@ tasks:
   # skips the larger models. Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
     image: ghcr.io/sparecores/benchmark-llm:llama-b4753
-    digest: sha256:e8afc5c3acf60a74b008be7645b6c099e5069a28da51883690c873220f9cf201
+    digest: sha256:51fe7b2f84c4a3f351be07080c9e7728416949953b211a18f24b6575dadb5f5c
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
     priority: 13
