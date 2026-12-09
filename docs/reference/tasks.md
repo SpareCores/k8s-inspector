@@ -51,7 +51,7 @@ Eligibility rules (memory, vCPU, GPU, storage, allowlists, credits) are not cata
 A subtask is a task named `<group>__<sub>` and hashes like one. Its `command` is the group's `command` followed by
 its own; when it has `artifacts`, their JSON (`[{"id", "url"}` or `{"id", "hf"[, "revision"]}`, in list order, keys sorted, no
 spaces) is a further key `artifacts`. So a new model is one new hash; a change of the group's `image` or `command`
-reruns every subtask; a change of a subtask's command, artifacts or `revision` reruns that subtask only. The digest,
+reruns every subtask that has no `image` of its own; a change of a subtask's command, artifacts or `revision` reruns that subtask only. The digest,
 timeout, `env` and `stop_codes` are not hashed. The setup is never scheduled, so its own hash is not used. `tasks.subtask_hash(group, sub)` returns the hash of
 `<group>__<sub>` of the current catalogue; `tasks.subtask_for_model(group, model)` maps what the images print for a
 model (llm: the `model_filename`, the last path segment of the URL; vllm: the model id) to the subtask key.
@@ -67,7 +67,7 @@ model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`,
 
 | Key | Meaning |
 |---|---|
-| `subtasks` | list of `{name, command, artifacts, timeout, revision}`; `timeout` defaults to the group's. Each is the task `<group>__<name>` and carries the group's other keys (image, ladder, entrypoint, secrets, `env`, ...). They run in list order, inside the priority slot of the group, one Pod at a time |
+| `subtasks` | list of `{name, command, artifacts, timeout, revision, image, digest}`; `timeout` defaults to the group's. Each is the task `<group>__<name>` and carries the group's other keys (image, ladder, entrypoint, secrets, `env`, ...). They run in list order, inside the priority slot of the group, one Pod at a time. `image` and `digest` (both or neither) run the subtask in its own image, for example another tag of the group's image, instead of the group's; the subtask hashes with that image and its Pod and `meta.json` use it. Not allowed in a group with a `setup` or an `images` ladder, whose subtasks run in the image the setup chose |
 | `stop_codes` | exit codes of a subtask that skip the rest of the group (llm and vllm: `3`, the image's stop: the first token count failed, the vLLM stop ladder). The subtask keeps its partial output and its real exit code, final like any task's own exit code; the subtasks after it are `-2` `skipped: <key> failed` |
 | `setup` | `{command, timeout, artifacts}`: see below (`artifacts` optional) |
 

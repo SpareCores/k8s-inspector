@@ -73,3 +73,31 @@ def test_rewrite_writes_one_digest_key_for_a_repeated_ladder_image():
     text = CATALOGUE.replace("      - ghcr.io/x/c:main\n", "      - ghcr.io/x/c:main\n      - ghcr.io/x/g:main\n")
     out = refresh.rewrite(text, DIGESTS)
     assert out.count("      ghcr.io/x/g:main: sha256:g\n") == 1
+
+
+SUBTASK_IMAGE = """\
+tasks:
+  - name: g
+    image: ghcr.io/x/g:old
+    digest: sha256:old
+    subtasks:
+      - name: a
+        command: --a
+      - name: b
+        image: ghcr.io/x/g:new
+        digest: sha256:stale
+        command: --b
+        artifacts:
+          - id: b
+            url: https://example.com/b.gguf
+"""
+
+
+def test_subtask_image_digests_are_refreshed():
+    digests = {"ghcr.io/x/g:old": "sha256:1", "ghcr.io/x/g:new": "sha256:2"}
+    assert refresh.catalogue_images(SUBTASK_IMAGE) == list(digests)
+    out = refresh.rewrite(SUBTASK_IMAGE, digests)
+    assert "    image: ghcr.io/x/g:old\n    digest: sha256:1\n" in out
+    assert "        image: ghcr.io/x/g:new\n        digest: sha256:2\n        command: --b\n" in out
+    assert "sha256:stale" not in out
+    assert refresh.rewrite(out, digests) == out
