@@ -311,7 +311,7 @@ def test_catalogue_groups_cover_the_models_of_the_monolithic_images():
         "google/gemma-2-2b-it",
         "meta-llama/Llama-3.1-8B-Instruct",
         "microsoft/phi-4",
-        "unsloth/Llama-3.3-70B-Instruct-bnb-4bit",
+        "casperhansen/llama-3.3-70b-instruct-awq",
     ]
     assert all(f"--models {t.artifacts[0].hf}" in t.command for t in vllm)
     assert all(t.stop_codes == (3,) for t in llm + vllm)

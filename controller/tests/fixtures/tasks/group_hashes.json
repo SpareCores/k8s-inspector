@@ -7,7 +7,7 @@
   "llm__qwen_0_5b": "e397d408223f899a6086b71fee700c56c91e1d9d",
   "llm__smollm_135m": "20a3fad7872086bece0b5f6e6d7ed17aa1ebf55a",
   "vllm__gemma_2b": "6e580b4d1f770473bbe188659390769577ab5ded",
-  "vllm__llama_70b": "7d29ff4e153d32c8f85add0ae54f72098ade6f70",
+  "vllm__llama_70b": "e384d4c2b0df7e78f476291bd33bbe8aa44d7240",
   "vllm__llama_8b": "a10bcc9b4117cfc9cea4dda188ecbcbdb383ac5f",
   "vllm__phi_4": "2b69e161c001d5c840d41a42fe1332de2930010c",
   "vllm__qwen_0_5b": "119ec35359b576e762db3594dc4564703fa4b265",

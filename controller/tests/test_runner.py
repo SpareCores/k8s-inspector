@@ -544,7 +544,7 @@ def test_setup_runs_once_and_its_plan_gives_budget_and_skips(h):
     h.start(["vllm"])
     plan = {
         "env": {"BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": "420"},
-        "skip": {"unsloth/Llama-3.3-70B-Instruct-bnb-4bit": "model does not fit the memory"},
+        "skip": {"casperhansen/llama-3.3-70b-instruct-awq": "model does not fit the memory"},
     }
     h.storage.objects[object_key(h.run_key(), CPU_SETUP, "stdout")] = b"log\n" + json.dumps(plan).encode() + b"\n"
     run = h.drive()
