@@ -12,8 +12,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "tasks"
 # Hashes of sc-inspector's own `lib.task_hash` for every legacy task (see fixtures/tasks/generate_legacy_hashes.py).
 # All of them were also found in real sc-inspector-data meta.json files. `timing` is not a catalogue task.
 LEGACY_HASHES = json.loads((FIXTURES / "legacy_hashes.json").read_text())["hashes"]
-# vllm__* and llm__* subtask hashes as stored in sc-inspector-data (vllm: the hashes of the `:vllm-0.27.1` images, after
-# the stored `:main` hashes were rewritten to them)
+# vllm__* and llm__* subtask hashes as stored in sc-inspector-data (the hashes of the frozen `:vllm-0.27.1` and
+# `:llama-b4753` images, after the stored `:main` hashes were rewritten to them)
 GROUP_HASHES = json.loads((FIXTURES / "group_hashes.json").read_text())["hashes"]
 NOT_PORTED = {"timing"}
 NEW_TASKS = {"gpu_facts"}
