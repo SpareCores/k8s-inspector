@@ -23,8 +23,9 @@ INDEX_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docke
 ACCEPT = ", ".join(INDEX_TYPES + ("application/vnd.oci.image.manifest.v1+json",))
 REGISTRY_HOSTS = {"docker.io": "registry-1.docker.io"}
 
-IMAGE_LINE = re.compile(r"^    image: (\S+)$")
-DIGEST_LINE = re.compile(r"^    digest: ")
+# A task's `image:` is indented 4 spaces, a subtask's (own image) 8.
+IMAGE_LINE = re.compile(r"^( {4}| {8})image: (\S+)$")
+DIGEST_LINE = re.compile(r"^( {4}| {8})digest: ")
 LADDER_ITEM = re.compile(r"^      - (\S+)$")
 
 
@@ -84,7 +85,7 @@ def rewrite(text: str, digests: dict[str, str]) -> str:
         i += 1
         if match := IMAGE_LINE.match(line):
             out.append(line)
-            out.append(f"    digest: {digests[match[1]]}")
+            out.append(f"{match[1]}digest: {digests[match[2]]}")
             if i < len(lines) and DIGEST_LINE.match(lines[i]):
                 i += 1
         elif line == "    images:":
@@ -107,7 +108,12 @@ def rewrite(text: str, digests: dict[str, str]) -> str:
 
 def catalogue_images(text: str) -> list[str]:
     """Every distinct image reference of the catalogue, in file order."""
-    refs = [m[1] for line in text.splitlines() if (m := IMAGE_LINE.match(line) or LADDER_ITEM.match(line))]
+    refs = []
+    for line in text.splitlines():
+        if m := IMAGE_LINE.match(line):
+            refs.append(m[2])
+        elif m := LADDER_ITEM.match(line):
+            refs.append(m[1])
     return list(dict.fromkeys(refs))
 
 

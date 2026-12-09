@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from k8s_inspector import tasks
+from k8s_inspector import steps, tasks
 from k8s_inspector.model import NodeFacts, TaskDef
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tasks"
@@ -364,3 +364,61 @@ def test_setup_keys_and_fetcher_service():
 def test_vllm_setup_downloads_its_probe_model_as_the_first_subtask_does():
     setup = tasks.get_setup("vllm")
     assert setup.artifacts == tasks.get_task("vllm__smol_135m").artifacts and setup.artifacts
+
+
+OWN_IMAGE_GROUP = """\
+tasks:
+  - name: g
+    image: x/g:old
+    digest: sha256:old
+    command: --common
+    entrypoint: [/run]
+    timeout: 20m
+    subtasks:
+      - {name: frozen, command: --a}
+      - {name: newer, command: --b, image: 'x/g:new', digest: 'sha256:new'}
+"""
+
+
+def test_subtask_runs_its_own_image_and_hashes_with_it(tmp_path):
+    found = load_group(tmp_path, OWN_IMAGE_GROUP)
+    frozen, newer = found["g__frozen"], found["g__newer"]
+    assert (newer.image, newer.digest) == ("x/g:new", "sha256:new")
+    assert tasks.image_ref(frozen) == "x/g:old@sha256:old" and tasks.image_ref(newer) == "x/g:new@sha256:new"
+    assert newer.entrypoint == frozen.entrypoint and newer.command == "--common --b"
+    # the hash input is the subtask's own image; a subtask without an override hashes as before
+    assert tasks.task_hash(newer) == tasks.task_hash(replace(frozen, command="--common --b", image="x/g:new"))
+    assert tasks.task_hash(newer) != tasks.task_hash(replace(newer, image="x/g:old"))
+    plain = load_group(
+        tmp_path,
+        OWN_IMAGE_GROUP.replace("      - {name: newer, command: --b, image: 'x/g:new', digest: 'sha256:new'}\n", ""),
+    )
+    assert tasks.task_hash(plain["g__frozen"]) == tasks.task_hash(frozen)
+
+
+def test_step_pod_of_a_subtask_uses_its_own_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "get_setup", lambda group: None)
+    found = load_group(tmp_path, OWN_IMAGE_GROUP)
+    facts = node(gpu=False)
+    images = [steps.next_step([found[n]], {}, facts, index=1).containers[0].image for n in ("g__frozen", "g__newer")]
+    assert images == ["x/g:old@sha256:old", "x/g:new@sha256:new"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        ("image: 'x/g:new', digest: 'sha256:new'", "digest: 'sha256:new'"),  # digest without image
+        ("    subtasks:", "    images: [x/g:old]\n    subtasks:"),  # a ladder chooses the image
+        ("    subtasks:", "    setup: {command: --plan, timeout: 5m}\n    subtasks:"),  # the setup's image rules
+    ],
+)
+def test_bad_subtask_image_override_is_rejected(tmp_path, edit):
+    with pytest.raises(ValueError):
+        load_group(tmp_path, OWN_IMAGE_GROUP.replace(*edit))
+
+
+def test_subtask_image_without_digest_has_no_image_ref(tmp_path):
+    found = load_group(tmp_path, OWN_IMAGE_GROUP.replace(", digest: 'sha256:new'", ""))
+    assert found["g__newer"].image == "x/g:new" and found["g__newer"].digest is None
+    with pytest.raises(ValueError, match="no digest"):
+        tasks.image_ref(found["g__newer"])

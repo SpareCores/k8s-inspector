@@ -111,7 +111,7 @@ _PLAIN_KEYS = {
 _TUPLE_KEYS = {"entrypoint", "transforms", "secrets", "collect", "large_outputs"}
 _OTHER_KEYS = {"name", "command", "image", "images", "digests", "timeout", "env", "privileges"}
 _GROUP_KEYS = {"subtasks", "setup", "stop_codes"}  # of a task entry that is a group
-_SUBTASK_KEYS = {"name", "command", "artifacts", "timeout", "revision"}
+_SUBTASK_KEYS = {"name", "command", "artifacts", "timeout", "revision", "image", "digest"}
 _SETUP_KEYS = {"command", "timeout", "artifacts"}
 _ARTIFACT_KEYS = {"id", "url", "hf", "revision"}
 SUBTASK_SEPARATOR = "__"
@@ -181,7 +181,8 @@ def _join(*commands: str | None) -> str | None:
 
 def _group_from_yaml(entry: dict) -> list[TaskDef]:
     """The subtasks of a group entry in list order, then its setup task if it has one. They carry everything of the
-    group's entry (image, entrypoint, env, ...); a subtask's `timeout` defaults to the group's."""
+    group's entry (image, entrypoint, env, ...); a subtask's `timeout` defaults to the group's. A subtask may run its
+    own `image` (and its `digest`) instead, in a group without a setup or ladder."""
     group = entry["name"]
     base = _task_from_yaml({k: v for k, v in entry.items() if k not in _GROUP_KEYS} | {"timeout": "1s"})
     base_timeout = _parse_duration(entry["timeout"]) if "timeout" in entry else None
@@ -195,9 +196,15 @@ def _group_from_yaml(entry: dict) -> list[TaskDef]:
         timeout = _parse_duration(item["timeout"]) if "timeout" in item else base_timeout
         if timeout is None:
             raise ValueError(f"group {group}: subtask {sub} has no timeout")
+        if "digest" in item and "image" not in item:
+            raise ValueError(f"group {group}: subtask {sub}: digest without image")
+        if "image" in item and ("setup" in entry or "images" in entry):
+            raise ValueError(f"group {group}: subtask {sub}: no image override in a group with a setup or images")
+        own_image = {"image": item["image"], "digest": item.get("digest")} if "image" in item else {}
         result.append(
             replace(
                 base,
+                **own_image,
                 name=f"{group}{SUBTASK_SEPARATOR}{sub}",
                 group=group,
                 position=position,
