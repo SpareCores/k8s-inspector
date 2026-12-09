@@ -2,6 +2,13 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-09
+
+Keeper is now asked about each llm and vllm subtask by its full name (`vllm__llama_70b`), not only about the group, so it can block a single model (DEV-1269). Until Keeper has a rule for a subtask it answers with the group's rules, so nothing changes at deploy time.
+
+- A blocked subtask is no longer planned while its siblings still are, and its group's setup runs only when at least one subtask of the group is in the run.
+- No task hash changes, so nothing reruns because of this.
+
 ## 2026-12-03
 
 The llm and vllm tasks are split into one task per model (DEV-1269): `llm__<model>` and `vllm__<model>`, each with its own `schedule/` meta, result folder and task hash.

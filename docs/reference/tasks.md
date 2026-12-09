@@ -73,8 +73,10 @@ model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`,
 
 Every subtask is scheduled, run, published and judged on its own: `schedule/<key>/meta.json`, `<key>/` in the variant
 directory, `status.tasks[]` by key. A run lists only the due subtasks in `spec.tasks`, so a run after an interruption or
-for a new model runs only what is missing. `--tasks llm` names all subtasks of the group. Keeper knows the group name:
-the controller asks it about `llm` and `vllm`, and a block of the group blocks every subtask. The group's timeouts
+for a new model runs only what is missing. `--tasks llm` names all subtasks of the group. The controller asks Keeper
+about every subtask by its full name (`llm__phi_4`); Keeper applies the rules of the group and the rules written for the
+subtask, so a block of the group blocks every subtask, and a block of one subtask leaves its siblings planned. A group's
+setup runs once per attempt when at least one of its subtasks is in the run. The group's timeouts
 count for the spot rule per subtask (`spotMaxTaskMinutes`).
 
 A run that was in flight when the split was deployed can hold results under the old keys `llm` and `vllm`. The publisher
