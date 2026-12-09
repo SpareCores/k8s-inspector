@@ -73,3 +73,20 @@ def test_rewrite_writes_one_digest_key_for_a_repeated_ladder_image():
     text = CATALOGUE.replace("      - ghcr.io/x/c:main\n", "      - ghcr.io/x/c:main\n      - ghcr.io/x/g:main\n")
     out = refresh.rewrite(text, DIGESTS)
     assert out.count("      ghcr.io/x/g:main: sha256:g\n") == 1
+
+
+def test_rewrite_drops_stale_digests_after_a_hash_image_line():
+    text = (
+        "tasks:\n"
+        "  - name: a\n    image: ghcr.io/x/a:main\n    hash_image: ghcr.io/x/a:old\n"
+        "    digest: sha256:old\n    command: run\n"
+        "  - name: v\n    images:\n      - ghcr.io/x/g:main\n      - ghcr.io/x/c:main\n"
+        "    hash_image: ghcr.io/x/g:old|ghcr.io/x/c:old\n    digests:\n"
+        "      ghcr.io/x/g:main: sha256:old\n    command: null\n"
+    )
+    out = refresh.rewrite(text, DIGESTS)
+    assert out.count("    digest: ") == 1 and out.count("    digests:\n") == 1
+    assert "sha256:old" not in out
+    assert "    hash_image: ghcr.io/x/a:old\n" in out and "    hash_image: ghcr.io/x/g:old|ghcr.io/x/c:old\n" in out
+    assert "    digests:\n      ghcr.io/x/g:main: sha256:g\n      ghcr.io/x/c:main: sha256:c\n" in out
+    assert refresh.rewrite(out, DIGESTS) == out

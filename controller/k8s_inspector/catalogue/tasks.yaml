@@ -3,11 +3,10 @@
 # TaskDef default; an unknown key is an error.
 #
 # Conventions
-# - `hash_image` (optional string): hashed instead of `image`, to move `image` to a frozen tag without a rerun; set it
-#   to the legacy reference (vLLM: the legacy images joined with "|"). Pods still pull `image`/`images`.
 # - `command`, `image`, `version_command`, `workload_proxy`, `durability` are the legacy values. `command`, `image`,
-#   `workload_proxy`, `durability`, `transforms` (their source) and `revision` are the hash inputs (see tasks.task_hash):
-#   change them only to rerun the task everywhere.
+#   `workload_proxy`, `durability`, `transforms` (their source) and `revision` are the hash inputs (see tasks.task_hash;
+#   the optional `hash_image` is hashed instead of `image`, to move `image` to a frozen tag without a rerun: set it to
+#   the legacy reference, vLLM: the legacy images joined with "|"). Change them only to rerun the task everywhere.
 # - `command` and `version_command` are arguments appended to `entrypoint`, exactly as in `docker run <image> <command>`.
 #   `entrypoint` restates the image ENTRYPOINT (Kubernetes `command` replaces it). Where `command` is null the image's
 #   default CMD is part of `entrypoint` (passmark). Probe images (dmidecode, hwinfo, virtualization, nvidia/cuda) have no

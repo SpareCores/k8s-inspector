@@ -74,9 +74,22 @@ def resolve_digest(ref: str) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
+def drop_digests(lines: list[str]) -> list[str]:
+    """The lines without any `digest:` line or `digests:` block, wherever they sit in their entry."""
+    kept: list[str] = []
+    skipping = False
+    for line in lines:
+        if skipping and line.startswith("      "):
+            continue
+        skipping = line == "    digests:"
+        if not skipping and not DIGEST_LINE.match(line):
+            kept.append(line)
+    return kept
+
+
 def rewrite(text: str, digests: dict[str, str]) -> str:
     """The catalogue text with every digest line set from `digests` (image reference -> digest)."""
-    lines = text.splitlines()
+    lines = drop_digests(text.splitlines())
     out: list[str] = []
     i = 0
     while i < len(lines):
@@ -85,8 +98,6 @@ def rewrite(text: str, digests: dict[str, str]) -> str:
         if match := IMAGE_LINE.match(line):
             out.append(line)
             out.append(f"    digest: {digests[match[1]]}")
-            if i < len(lines) and DIGEST_LINE.match(lines[i]):
-                i += 1
         elif line == "    images:":
             out.append(line)
             refs = []
@@ -96,10 +107,6 @@ def rewrite(text: str, digests: dict[str, str]) -> str:
                 i += 1
             out.append("    digests:")
             out += [f"      {ref}: {digests[ref]}" for ref in dict.fromkeys(refs)]  # one key per image
-            if i < len(lines) and lines[i] == "    digests:":
-                i += 1
-                while i < len(lines) and lines[i].startswith("      "):
-                    i += 1
         else:
             out.append(line)
     return "\n".join(out) + "\n"

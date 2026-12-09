@@ -154,8 +154,8 @@ def _task_from_yaml(entry: dict) -> TaskDef:
     else:
         raise ValueError(f"task {name}: image or images is required")
 
-    if "hash_image" in fields and not isinstance(fields["hash_image"], str):
-        raise ValueError(f"task {name}: hash_image must be a string, not {fields['hash_image']!r}")
+    if "hash_image" in fields and not (isinstance(fields["hash_image"], str) and fields["hash_image"]):
+        raise ValueError(f"task {name}: hash_image must be a non-empty string, not {fields['hash_image']!r}")
     if "host_network" in fields and not isinstance(fields["host_network"], bool):
         raise ValueError(f"task {name}: host_network must be true or false, not {fields['host_network']!r}")
     if fields.get("host_network") is False and fields.get("parallel"):
@@ -375,7 +375,7 @@ def task_hash(task: TaskDef) -> str:
     values: dict[str, object] = {
         "command": task.command,
         "transform_output": "".join(TRANSFORM_SOURCES[name] for name in task.transforms),
-        "image": task.hash_image or task.image,
+        "image": task.image if task.hash_image is None else task.hash_image,
     }
     if task.artifacts:
         values["artifacts"] = json.dumps(artifact_specs(task), sort_keys=True, separators=(",", ":"))

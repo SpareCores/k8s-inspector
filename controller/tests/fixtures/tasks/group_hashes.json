@@ -1,0 +1,16 @@
+{
+ "hashes": {
+  "llm__gemma_2b": "7d2ea4ad2ecb1ba44c13679e3b4cf050d6ff6c6b",
+  "llm__llama_3_3_70b": "76226db5c0b8e72a5ef1f8972e0fc886f305aad8",
+  "llm__llama_7b": "3000b2efa433fd432f9466c859b0a3279b6d6ac3",
+  "llm__phi_4": "255806b0c5b32e32d3b0061604f93846daa7dd34",
+  "llm__qwen_0_5b": "e397d408223f899a6086b71fee700c56c91e1d9d",
+  "llm__smollm_135m": "20a3fad7872086bece0b5f6e6d7ed17aa1ebf55a",
+  "vllm__gemma_2b": "26170329bfee3d58a159a14027726c088cc28fbd",
+  "vllm__llama_70b": "d64afd2cd1448ed7a265d682f5149512dafa4d7a",
+  "vllm__llama_8b": "0e459db5c97092b92ea949f62db3392a26609432",
+  "vllm__phi_4": "603744bb63585472f3dd5bf0e3adab0ddf580922",
+  "vllm__qwen_0_5b": "58b6f4f6a936d815ce0b059ff3123d4504174402",
+  "vllm__smol_135m": "6584322c079b1509cb6911c1ebbd6c3cfa91a6c9"
+ }
+}

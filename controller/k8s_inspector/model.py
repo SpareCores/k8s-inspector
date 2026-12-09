@@ -153,8 +153,9 @@ class ServiceDef:
 class TaskDef:
     """One benchmark task of the catalogue (tasks.md "Fields"). Mirrors sc-inspector's `Task`/`DockerTask`.
 
-    Hash inputs (see `tasks.task_hash`): `command`, `transforms` (their legacy source text), `hash_image or image`,
-    `workload_proxy`, `durability`, and `revision` when > 0. Nothing else may change a hash.
+    Hash inputs (see `tasks.task_hash`): `command`, `transforms` (their legacy source text),
+    `image` (`hash_image` instead when set), `workload_proxy`, `durability`, and `revision` when > 0.
+    Nothing else may change a hash.
 
     `command` and `version_command` are legacy values: arguments appended to `entrypoint` as in
     `docker run <image> <command>` (`pods.py` builds the argv and the `sh -c` text for sc-run from them).
