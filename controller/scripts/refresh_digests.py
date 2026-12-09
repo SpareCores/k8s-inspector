@@ -108,11 +108,12 @@ def rewrite(text: str, digests: dict[str, str]) -> str:
 
 def catalogue_images(text: str) -> list[str]:
     """Every distinct image reference of the catalogue, in file order."""
-    refs = [
-        (m[2] if m.re is IMAGE_LINE else m[1])
-        for line in text.splitlines()
-        if (m := IMAGE_LINE.match(line) or LADDER_ITEM.match(line))
-    ]
+    refs = []
+    for line in text.splitlines():
+        if m := IMAGE_LINE.match(line):
+            refs.append(m[2])
+        elif m := LADDER_ITEM.match(line):
+            refs.append(m[1])
     return list(dict.fromkeys(refs))
 
 

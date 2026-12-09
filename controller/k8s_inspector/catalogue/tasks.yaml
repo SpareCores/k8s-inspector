@@ -21,7 +21,8 @@
 # - `digest` / `images`: the image digest ("sha256:...") is set by the weekly CI pull request; until then
 #   `tasks.image_ref` raises. `scripts/refresh_digests.py` rewrites them. The vLLM ladder is `images` (in probe
 #   order); its per-image digests are under `digests` (image reference -> digest) because a ladder has one digest
-#   per image. A group subtask may have its own `image` and `digest` (indented 8 spaces, refreshed too).
+#   per image. A group subtask may have its own `image` (and `digest`):
+#   block style, `image:` and `digest:` as plain keys of the subtask (8 spaces), which the script refreshes too.
 # - `secrets` are keys of Secret `inspector-secrets` (sentinel = Sentinel API token, geekbench = licence passphrase,
 #   huggingface = HF_TOKEN). `env` is a map of fixed variables; TRACKER_* and the pgbench SC_DB_* connection
 #   variables are added by the Pod renderer.

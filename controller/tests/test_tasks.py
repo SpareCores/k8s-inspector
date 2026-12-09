@@ -407,8 +407,8 @@ def test_step_pod_of_a_subtask_uses_its_own_image(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "edit",
     [
-        ("digest: 'sha256:new'", ""),  # image without digest
-        ("image: 'x/g:new', ", ""),  # digest without image
+        ("image: 'x/g:new', digest: 'sha256:new'", "digest: 'sha256:new'"),  # digest without image
+        ("    subtasks:", "    images: [x/g:old]\n    subtasks:"),  # a ladder chooses the image
         ("    subtasks:", "    setup: {command: --plan, timeout: 5m}\n    subtasks:"),  # the setup's image rules
     ],
 )
@@ -417,5 +417,8 @@ def test_bad_subtask_image_override_is_rejected(tmp_path, edit):
         load_group(tmp_path, OWN_IMAGE_GROUP.replace(*edit))
 
 
-def test_catalogue_without_overrides_is_unchanged():
-    assert all(t.image == tasks.get_task("llm__phi_4").image for t in tasks.all_tasks() if t.group == "llm")
+def test_subtask_image_without_digest_has_no_image_ref(tmp_path):
+    found = load_group(tmp_path, OWN_IMAGE_GROUP.replace(", digest: 'sha256:new'", ""))
+    assert found["g__newer"].image == "x/g:new" and found["g__newer"].digest is None
+    with pytest.raises(ValueError, match="no digest"):
+        tasks.image_ref(found["g__newer"])

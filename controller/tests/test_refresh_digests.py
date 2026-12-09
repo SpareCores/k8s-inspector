@@ -101,3 +101,10 @@ def test_subtask_image_digests_are_refreshed():
     assert "        image: ghcr.io/x/g:new\n        digest: sha256:2\n        command: --b\n" in out
     assert "sha256:stale" not in out
     assert refresh.rewrite(out, digests) == out
+
+
+def test_every_catalogue_image_is_found_by_the_script():
+    from k8s_inspector import tasks
+
+    found = set(refresh.catalogue_images(refresh.CATALOGUE.read_text()))
+    assert {t.image for t in tasks.all_tasks() if not t.images} <= found
