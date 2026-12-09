@@ -808,8 +808,8 @@ def _due_tasks(
     now: datetime,
 ) -> dict[str, str] | None:
     """`{task name: why it is due}` of a SKU whose `schedule/<task>/meta.json` are `metas`, `blocked` the Keeper
-    reasons by task name (a subtask is blocked on its own: Keeper applies the rules of its group and its own) and `newest` its newest
-    variant and the tasks that variant has (`NEW_VARIANT`); empty when nothing is due, None when a meta is
+    reasons by task name (a subtask is blocked on its own; Keeper applies its group's rules and its own) and `newest`
+    its newest variant and the tasks that variant has (`NEW_VARIANT`); empty when nothing is due, None when a meta is
     damaged (the SKU is skipped)."""
     no_gpu = GPU_PROBE_TASK in blocked
     variant, present = newest
