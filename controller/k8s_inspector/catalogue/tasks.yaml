@@ -317,7 +317,7 @@ tasks:
   # earlier subtasks run; the subtasks run in list order, smallest first. Exit code 3 (the first token count failed)
   # skips the larger models. Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
-    image: ghcr.io/sparecores/benchmark-llm:main
+    image: ghcr.io/sparecores/benchmark-llm:llama-b4753
     digest: sha256:e8afc5c3acf60a74b008be7645b6c099e5069a28da51883690c873220f9cf201
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
