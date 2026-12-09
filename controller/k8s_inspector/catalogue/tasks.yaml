@@ -372,9 +372,9 @@ tasks:
       - ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1
       - ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1
     digests:
-      ghcr.io/sparecores/benchmark-vllm-gpu:vllm-0.27.1: sha256:a3f140afdfa7bd8f5c98a24cb77a970852a2c9a424532e82af1edab1b7e45621
-      ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1: sha256:0ad900498f51ba22266d5aced1f317fb84fec40fdfe5430d68b07100f1f1ec9a
-      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1: sha256:0379c5a4f4afa8f06ee639c0f16daa79d600a0a4ee23cbc450050cea7fed6e48
+      ghcr.io/sparecores/benchmark-vllm-gpu:vllm-0.27.1: sha256:cf879d35ba9e0d443dbf82faf838205ef413350668cb583622293f32f3ad8e08
+      ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1: sha256:2b8fcc6cd23b1961917119366ef1f82e4c5209b7d5973890a6ebb01a8b401169
+      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1: sha256:138cc97ca28db5723795f50a3439bd0f450959cb205c5e5234524bfd71818e33
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     version_command: --version
     priority: 14
@@ -412,8 +412,8 @@ tasks:
         artifacts: [{id: vllm_phi_4, hf: microsoft/phi-4}]
         timeout: 60m
       - name: llama_70b
-        command: --models unsloth/Llama-3.3-70B-Instruct-bnb-4bit
-        artifacts: [{id: vllm_llama_70b, hf: unsloth/Llama-3.3-70B-Instruct-bnb-4bit}]
+        command: --models casperhansen/llama-3.3-70b-instruct-awq
+        artifacts: [{id: vllm_llama_70b_awq, hf: casperhansen/llama-3.3-70b-instruct-awq}]
         timeout: 90m
 
   - name: ffmpeg

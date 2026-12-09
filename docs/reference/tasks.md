@@ -100,7 +100,7 @@ folders in `/models`.
 looked at from the end; the controller reads the stdout object of the succeeded setup, like the `gpu_facts` output):
 
 ```json
-{"env": {"BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": "420"}, "skip": {"unsloth/Llama-3.3-70B-Instruct-bnb-4bit": "model does not fit the memory"}}
+{"env": {"BENCHMARK_VLLM_PER_RUN_BUDGET_SEC": "420"}, "skip": {"casperhansen/llama-3.3-70b-instruct-awq": "model does not fit the memory"}}
 ```
 
 - `env`: variables added to the container of every subtask of the attempt (vllm: the fixed per-run budget computed from

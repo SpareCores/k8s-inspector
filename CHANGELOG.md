@@ -2,6 +2,13 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-09
+
+vllm 70B is now benchmarked with the AWQ build (`casperhansen/llama-3.3-70b-instruct-awq`) instead of the bitsandbytes build (`unsloth/Llama-3.3-70B-Instruct-bnb-4bit`). Only `vllm__llama_70b` reruns (DEV-1269); the other task hashes are unchanged.
+
+- The new vLLM images (sc-images#63, `:vllm-0.27.1`) have a load-aware sweep stage length and 3 GiB of GPU memory headroom. This changes `max_num_seqs` and the layouts on 24 and 32 GB GPUs. The other vllm models do not rerun, so their results keep the previous image's behaviour until they rerun for another reason.
+- The artifact id of the 70B model is `vllm_llama_70b_awq`, so no bitsandbytes files on a node are taken for the AWQ model.
+
 ## 2026-12-03
 
 The llm and vllm tasks are split into one task per model (DEV-1269): `llm__<model>` and `vllm__<model>`, each with its own `schedule/` meta, result folder and task hash.
