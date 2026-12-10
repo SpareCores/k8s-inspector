@@ -73,6 +73,7 @@ CONTAINER_FLOOR_M = 1  # smallest CPU request of one container of a multi-contai
 CPU_MARGIN_MIN_M = 100  # smallest CPU left unrequested on the node (see `cpu_margin_millicores`)
 CPU_MARGIN_FRACTION = 20  # ... or 1/20 (5%) of the node's allocatable CPU
 TASK_NICE = -20  # generic rule: every benchmark gets as much CPU as possible (sc-run exec --nice)
+TRACKER_RENICE = "19"  # the tracker lowers itself to this nice after spawning the -20 benchmark, so it cannot slow it
 # `inspector-secrets` key -> environment variable of the container.
 SECRET_ENV = {
     "sentinel": "SENTINEL_API_TOKEN",
@@ -339,6 +340,7 @@ def _env(container: StepContainer, run_id: str, *, gpu_runtime: bool) -> list[di
         add("TRACKER_EXTERNAL_RUN_ID", run_id)
         add("TRACKER_CONTAINER_IMAGE", container.image)
         add("TRACKER_QUIET", "false")
+        add("TRACKER_RENICE", TRACKER_RENICE)
         add("TRACKER_OUTPUT", f"{HEARTBEAT_ROOT}/{run_id}/{container.key}/resource_tracker.jsonl")
     secrets = list(task.secrets)
     if (
@@ -494,9 +496,10 @@ def render_step(
     applies), memory limit =
     `task.memory_cap * node_allocatable_memory_bytes` when set (no CPU limits ever), `terminationMessagePolicy:
     File`, env: `TRACKER_*` (project, job name, external run id
-    = `run_id`, output path in the spool) + `HF_TOKEN` for llm/vllm only + secrets from `inspector-secrets`
-    (`task.secrets`) + `task.env` + `container.env`. Volumes: hostPath `/var/lib/k8s-inspector`, the urls
-    Secret, `/models` hostPath when `task.models_cache`, memory emptyDir at /dev/shm when `task.shm_gib`.
+    = `run_id`, output path in the spool, `TRACKER_RENICE=19`) + `HF_TOKEN` for llm/vllm only + secrets from
+    `inspector-secrets` (`task.secrets`) + `task.env` + `container.env`. Volumes: hostPath
+    `/var/lib/k8s-inspector`, the urls Secret, `/models` hostPath when `task.models_cache`, memory emptyDir at
+    /dev/shm when `task.shm_gib`.
     DB tasks (`db_rlimits`) add the sc-run `--rlimit` flags.
 
     `gpu_count` (extra keyword, default 0): the node's GPU count; a single-container GPU step then also

@@ -124,7 +124,7 @@ spec:
               --multipart-mib, "32", --reput, 60s, --heartbeat-dir, /k8si/runs/<run_id>,
               --version-cmd, "/usr/local/bin/resource-tracker -- bash -c '…geekbench6 --version | awk …'",
               --, /usr/local/bin/resource-tracker, --, nice, -n, "-20", geekbench.sh]
-    env:                                  # plus TRACKER_* (output path in the spool, run id, job name, image digest)
+    env:                                  # plus TRACKER_* (output path in the spool, run id, job name, image digest, RENICE=19)
     - {name: SENTINEL_API_TOKEN, valueFrom: {secretKeyRef: {name: inspector-secrets, key: sentinel}}}
     - {name: BENCHMARK_SECRETS_PASSPHRASE, valueFrom: {secretKeyRef: {name: inspector-secrets, key: geekbench}}}
     securityContext: {privileged: true, seccompProfile: {type: Unconfined}}

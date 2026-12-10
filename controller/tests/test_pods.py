@@ -199,6 +199,7 @@ def test_step_pod_like_spike(run, cfg):
     env = {e["name"]: e["value"] for e in c["env"]}
     assert env["TRACKER_OUTPUT"] == "/k8si/runs/r1/membench/resource_tracker.jsonl"
     assert env["TRACKER_EXTERNAL_RUN_ID"] == "r1"
+    assert env["TRACKER_RENICE"] == "19"
     assert c["securityContext"] == {"privileged": True, "seccompProfile": {"type": "Unconfined"}}
     assert c["resources"] == {"requests": {"cpu": "10m", "memory": "0"}}
     assert c["terminationMessagePolicy"] == "File"
