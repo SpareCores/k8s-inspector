@@ -2,6 +2,13 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-10
+
+The resource-tracker runs at nice 19 while the benchmark runs at -20: the Pod renderer sets `TRACKER_RENICE=19` on tracked tasks (resource-tracker-rs#40, #41). Task hashes are unchanged, so nothing reruns.
+
+- At equal priority the tracker slowed a CPU-bound llama.cpp run with a 16 GB model by 28% in token generation; at nice 19 the loss is fully recovered. On x86 the tracker's own samples were sparse at equal priority (about 14 in 55 s, gaps up to 29 s). ARM showed no difference.
+- Results from before this change may include that tracker overhead; they are not rerun. Images built before resource-tracker 0.1.11 ignore the variable, but every catalogue image is newer than that.
+
 ## 2026-12-09
 
 vllm 70B is now benchmarked with the AWQ build (`casperhansen/llama-3.3-70b-instruct-awq`) instead of the bitsandbytes build (`unsloth/Llama-3.3-70B-Instruct-bnb-4bit`). Only `vllm__llama_70b` reruns (DEV-1269); the other task hashes are unchanged.
