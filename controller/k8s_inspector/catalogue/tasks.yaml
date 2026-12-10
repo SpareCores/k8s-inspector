@@ -151,7 +151,7 @@ tasks:
   # its own local Postgres server. Eligibility (memory, SKU) is Keeper's. The server log is collected as postgres.log.
   - name: pgbench_postgres_ro_durable
     image: ghcr.io/sparecores/benchmark-pgbench-postgres:main
-    digest: sha256:8be2f14b8b46f2f042366d12cfc68c2e24fd9de5975d95431e65f8334b442310
+    digest: sha256:043105195200a904ed894659d76b3eefade9b0f4dbf867168f0a1a3e664f185b
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark/benchmark.py]
     command: null
     timeout: 120m
@@ -167,7 +167,7 @@ tasks:
   # The same benchmark against a vendor-managed database (DBaaS run; SC_DB_* come from the run's Secret).
   - name: pgbench_postgres_dbaas_ro_durable
     image: ghcr.io/sparecores/benchmark-pgbench-postgres:main
-    digest: sha256:8be2f14b8b46f2f042366d12cfc68c2e24fd9de5975d95431e65f8334b442310
+    digest: sha256:043105195200a904ed894659d76b3eefade9b0f4dbf867168f0a1a3e664f185b
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark/benchmark.py]
     command: null
     timeout: 120m
@@ -186,7 +186,7 @@ tasks:
   # without HyperThreading) and `div16` scaled best.
   - name: stressngfull
     image: ghcr.io/sparecores/stress-ng:main
-    digest: sha256:3d112ae6c54cf229fb2545bff13f0be7c631750747d67e061dd6e4d0960c0f85
+    digest: sha256:464dc37b5a4ec9e00b4374bdf38758c423cde1671ee8153fdd77d6b137057446
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: |-
       -c 'for ncpu in $(awk -f /usr/local/bin/count.awk $(nproc)); do echo -n "$ncpu,"; nice -n -20 stress-ng --metrics --cpu $ncpu --cpu-method div16 -t 10 | egrep "metrc.*cpu" | awk "{print \$9}"; done'
@@ -199,7 +199,7 @@ tasks:
   # Self-contained stress-ng benchmarks (no network, no disk writes), one JSON document.
   - name: stressng_benchmarks
     image: ghcr.io/sparecores/stress-ng:main
-    digest: sha256:3d112ae6c54cf229fb2545bff13f0be7c631750747d67e061dd6e4d0960c0f85
+    digest: sha256:464dc37b5a4ec9e00b4374bdf38758c423cde1671ee8153fdd77d6b137057446
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: -c 'nice -n -20 python3 /usr/local/bin/run_stressng_benchmarks.py'
     version_command: |-
@@ -210,7 +210,7 @@ tasks:
 
   - name: openssl
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:70a418e303fc8cca6d18e10a1e71014f77cd610ddbece0cb9937b0334fcb0ef6
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: openssl.sh
     version_command: |-
@@ -222,7 +222,7 @@ tasks:
 
   - name: geekbench
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:70a418e303fc8cca6d18e10a1e71014f77cd610ddbece0cb9937b0334fcb0ef6
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 geekbench.sh
     version_command: |-
@@ -235,7 +235,7 @@ tasks:
 
   - name: compression_text
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:70a418e303fc8cca6d18e10a1e71014f77cd610ddbece0cb9937b0334fcb0ef6
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/compress.py
     timeout: 1h
@@ -255,7 +255,7 @@ tasks:
 
   - name: bw_mem
     image: ghcr.io/sparecores/benchmark:main
-    digest: sha256:74b8d7ec101277b68a5f2068c2f20e6c3945f861db7beddadd4fb56c92349d57
+    digest: sha256:70a418e303fc8cca6d18e10a1e71014f77cd610ddbece0cb9937b0334fcb0ef6
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: bw_mem.sh
     timeout: 1h
@@ -264,7 +264,7 @@ tasks:
 
   - name: static_web
     image: ghcr.io/sparecores/benchmark-web:main
-    digest: sha256:9c1bf2d147b216fc16ee954e74422c989c74fc3a998c9a3d297c9fc6369c97a5
+    digest: sha256:de35164f6c8a66d9fba33ab72a1ed7bb51dabce015c040063b927cb9133282da
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/benchmark.py
     version_command: |-
@@ -277,7 +277,7 @@ tasks:
   # The legacy version command ran without the image entrypoint; the tracker wrapper does not change its output.
   - name: redis
     image: ghcr.io/sparecores/benchmark-redis:main
-    digest: sha256:a2ab5c0f78b009ff1ab6bbda9415588db74356409ad6c72eb783f9e07f29aa8e
+    digest: sha256:b32a7c7e8a4cb5190e8a22a339a4c1ee2fc403e9948a2ed055bfd8cff022f054
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nice -n -20 python /usr/local/bin/benchmark.py
     version_command: redis-server -v
@@ -289,7 +289,7 @@ tasks:
   # GPU only. The `-b <MiB>` buffer size is added from the GPU's VRAM (steps.py).
   - name: nvbandwidth
     image: ghcr.io/sparecores/nvbandwidth:main
-    digest: sha256:a57a4745e780d89ddac02ae99025cd56974cb4243907d42c8c9d3ee7f220044e
+    digest: sha256:06807859285b05858e3c188d66eeefb545ec12a507b97cc2ffd0c738597adede
     entrypoint: [/usr/local/bin/resource-tracker, --]
     command: nvbandwidth -j
     version_command: |-
@@ -318,7 +318,7 @@ tasks:
   # skips the larger models. Might be slow with large models. GPU first, CPU fallback (no `gpu: true`).
   - name: llm
     image: ghcr.io/sparecores/benchmark-llm:llama-b4753
-    digest: sha256:51fe7b2f84c4a3f351be07080c9e7728416949953b211a18f24b6575dadb5f5c
+    digest: sha256:c585f681a06adccba2829aa6c34eb85e40ed65dd3c3315464400bb84384294df
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
     priority: 13
@@ -373,9 +373,9 @@ tasks:
       - ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1
       - ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1
     digests:
-      ghcr.io/sparecores/benchmark-vllm-gpu:vllm-0.27.1: sha256:cf879d35ba9e0d443dbf82faf838205ef413350668cb583622293f32f3ad8e08
-      ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1: sha256:2b8fcc6cd23b1961917119366ef1f82e4c5209b7d5973890a6ebb01a8b401169
-      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1: sha256:138cc97ca28db5723795f50a3439bd0f450959cb205c5e5234524bfd71818e33
+      ghcr.io/sparecores/benchmark-vllm-gpu:vllm-0.27.1: sha256:bcdbf626061b9203699770c2e49176b9b87edd1cd6f6d8ef798939f5f041f5af
+      ghcr.io/sparecores/benchmark-vllm-cpu:vllm-0.27.1: sha256:db261511e6a6ab722beba4f4f0218de9a77e3494f79a9b2f2f824ac46a1caae3
+      ghcr.io/sparecores/benchmark-vllm-cpu-avx2:vllm-0.27.1: sha256:6f7a4db54452a1ba912791d666c3161f0e45a234fe4969387b75cff522c90912
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     version_command: --version
     priority: 14
@@ -419,7 +419,7 @@ tasks:
 
   - name: ffmpeg
     image: ghcr.io/sparecores/benchmark-ffmpeg:main
-    digest: sha256:fcc38e2c7e4f9d00d5a726cd84ce961115b45a1ef62bb8d3ce14c599f0305d9d
+    digest: sha256:1975c5db1a05ddf020cd8fc4b4b698423f44447414d81d9ba9a0aabc52fa93e4
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /benchmark.py]
     command: null
     version_command: --version
@@ -433,7 +433,7 @@ tasks:
   # Does not work on Flatcar as-is: the protected mounts differ (see docs/explanation/node-profile.md).
   - name: storage
     image: ghcr.io/sparecores/benchmark-storage:main
-    digest: sha256:41df3f3bce889c88e6547ae117d85fbdcd6c1ad6745cfd676a520ee10878b80a
+    digest: sha256:afca6bdc512d621d8c7638f2774b360057098899e852bb5d06079ff944bfc939
     entrypoint: [/usr/local/bin/resource-tracker, --, python3, /usr/local/bin/benchmark.py]
     command: null
     version_command: --version
@@ -445,7 +445,7 @@ tasks:
   # 11th hour), then sleeping to the start of the next minute, 1440 times: a full day. SKU allowlist is Keeper's.
   - name: stressnglongrun
     image: ghcr.io/sparecores/stress-ng-longrun:main
-    digest: sha256:6193ef5e3fa5b409a1a93b7418c4d65cc30ec44dede424177637e7c2719180fe
+    digest: sha256:2566353dced9a29538963665835cd265b1e827f88b4a5c800544bf780a63fc69
     entrypoint: [/usr/local/bin/resource-tracker, --, sh]
     command: |-
       -c "nice -n -20 sh -c 'for i in $(seq 1 1440); do SPM=$(($(($i / 60 + 1)) * 5)); SPM=$(( $SPM > 55 ? 55 : $SPM )); stress-ng --metrics --cpu $(nproc) --cpu-method div16 -t $SPM -Y /dev/stderr; sleep $((60 - $(date +%-S) )); done'"
