@@ -601,6 +601,7 @@ def _style_lstopo_svg(svg_content: str) -> str:
         "Package": "primary",
         "NUMANode": "secondary",
         "Die": "secondary",
+        "Group": "primary",  # lstopo numbers these (Group0, Group1, ...)
         "Core": "primary",
         "PU": "inverse",
         "L1d": "primary",
@@ -632,7 +633,8 @@ def _style_lstopo_svg(svg_content: str) -> str:
             elem.set("stroke", stroke_color)
         if tag == "text":
             elem.set("font-family", font_stack)
-        theme = themes.get(elem.get("class", ""))
+        css_class = elem.get("class", "")
+        theme = themes.get("Group" if css_class.startswith("Group") else css_class)
         if theme:
             palette = palettes[theme]
             if tag == "rect":

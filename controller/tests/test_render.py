@@ -230,6 +230,17 @@ def test_lstopo_style_matches_legacy():
     assert render._style_lstopo_svg(raw) == expected
 
 
+def test_lstopo_style_colors_group_boxes():
+    # lstopo's default Group fill is lime (rgb(231,255,181)) with black text: themed like Package instead
+    raw = (
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect class="Group0" fill="rgb(231,255,181)"/>'
+        '<text class="Group1" fill="rgb(0,0,0)">Group1</text></svg>'
+    )
+    styled = render._style_lstopo_svg(raw)
+    assert '<rect class="Group0" fill="#082f49" stroke="#34d399" />' in styled
+    assert '<text class="Group1" fill="#ffffff" font-family="ui-monospace, monospace">' in styled
+
+
 @pytest.mark.skipif(shutil.which("lstopo") is None, reason="needs the hwloc lstopo binary")
 def test_lstopo_renders_styled_svg(tmp_path):
     # The exact SVG depends on the hwloc version (the golden file is from the sc-inspector image).
