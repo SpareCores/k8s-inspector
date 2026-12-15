@@ -1137,6 +1137,77 @@ def test_read_first_seen_reads_variant_json_from_git(tmp_path, origin, storage):
     assert pub.read_first_seen("hcloud", "nothing", 0) is None
 
 
+def _missing_blobs(repo: Path) -> set[str]:
+    """Paths whose blobs the blobless clone `repo` lacks (`--missing=print` fetches nothing)."""
+    listing = git(repo, "ls-tree", "-r", "origin/main")
+    oids = {line.split()[2]: line.split("\t")[1] for line in listing.splitlines()}
+    out = git(repo, "rev-list", "--objects", "--no-walk", "--missing=print", "--no-object-names", "origin/main")
+    return {oids[line[1:]] for line in out.splitlines() if line.startswith("?")}
+
+
+def test_read_newest_variants_reads_all_newest_variant_json_with_one_fetch(tmp_path, origin, storage, monkeypatch):
+    seed = clone(origin, tmp_path, "seed4")
+    for sku in ("a", "b", "c"):
+        for n in (0, 1):
+            path = seed / "data" / "hcloud" / sku / str(n) / "variant.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'{{"first_seen": "2026-0{n + 1}-0{ord(sku) - 96}T00:00:00", "név": "ű"}}')
+    (seed / "data" / "hcloud" / "d" / "0" / "lscpu").mkdir(parents=True)  # a variant without variant.json
+    (seed / "data" / "hcloud" / "d" / "0" / "lscpu" / "meta.json").write_text("{}")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-m", "variants")
+    git(seed, "push", "origin", "HEAD:main")
+    env = EnvConfig(bucket="b", bucket_region="r", git_url=origin.as_uri())
+    pub = publisher.Publisher(None, storage, env, tmp_path / "work")
+    pub.read_schedule_metas("hcloud")  # a fresh blobless clone: no variant.json blob is here yet
+    repo = tmp_path / "work" / "repo"
+    newest_files = {f"data/hcloud/{sku}/1/variant.json" for sku in "abc"}
+    assert newest_files <= _missing_blobs(repo)
+
+    calls = []
+    run_git = pub._run_git
+    monkeypatch.setattr(
+        pub,
+        "_run_git",
+        lambda args, *rest, **kw: calls.append(args[2] if args[0] == "-c" else args[0]) or run_git(args, *rest, **kw),
+    )
+    assert pub.read_newest_variants("hcloud") == {
+        sku: (n, frozenset(done)) for sku, n, done in (("a", 1, ()), ("b", 1, ()), ("c", 1, ()), ("d", 0, ("lscpu",)))
+    }
+    assert calls.count("fetch") == 1 and calls.count("cat-file") == 1
+    assert not newest_files & _missing_blobs(repo)
+    assert "data/hcloud/a/0/variant.json" in _missing_blobs(repo)  # older variants are not fetched
+
+    calls.clear()
+    assert [pub.read_first_seen("hcloud", sku, 1) for sku in "abc"] == [datetime(2026, 2, d) for d in (1, 2, 3)]
+    assert pub.read_first_seen("hcloud", "d", 0) is None
+    assert calls == ["rev-parse", "rev-list", "cat-file"]  # only d/0 was read on its own: it has no variant.json
+    calls.clear()
+    assert pub.read_first_seen("hcloud", "a", 0) == datetime(2026, 1, 1)  # not a newest variant: read on its own
+    assert calls == ["rev-parse", "rev-list", "fetch", "cat-file"]
+
+
+def test_read_files_reads_blobs_and_skips_what_is_not_a_file(tmp_path, origin, storage):
+    seed = clone(origin, tmp_path, "seed5")
+    (seed / "dir").mkdir()
+    (seed / "dir" / "one.json").write_text("ő\nline two\n")
+    (seed / "dir" / "empty").write_text("")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-m", "files")
+    git(seed, "push", "origin", "HEAD:main")
+    env = EnvConfig(bucket="b", bucket_region="r", git_url=origin.as_uri())
+    pub = publisher.Publisher(None, storage, env, tmp_path / "work")
+    pub.read_schedule_metas("hcloud")
+
+    paths = ["dir", "dir/one.json", "no/such file", "dir/empty", "README.md"]
+    assert pub._read_files(paths) == {
+        "dir/one.json": "ő\nline two\n".encode(),
+        "dir/empty": b"",
+        "README.md": b"data\n",
+    }
+    assert pub._read_files([]) == {}
+
+
 # --------------------------------------------------------------------------- DBaaS
 
 

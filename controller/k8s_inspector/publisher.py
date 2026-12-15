@@ -258,6 +258,7 @@ class Publisher:
         self._wake = threading.Event()
         self._timing_rendered: dict[str, dict[str, str]] = {}  # DBaaS run name -> the timing files last published
         self._records_written: set[str] = set()  # names of the runs whose record is in git (or given up)
+        self._variant_files: dict[str, bytes] = {}  # path -> newest variant.json of the vendor last listed
 
     # ------------------------------------------------------------------ public
 
@@ -954,7 +955,10 @@ class Publisher:
     def _git(self, *args: str, check: bool = True, cwd: Path | None = None) -> str:
         return self._run_git(args, check, cwd).stdout
 
-    def _run_git(self, args: tuple[str, ...], check: bool, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    def _run_git(
+        self, args: tuple[str, ...], check: bool, cwd: Path | None = None, stdin: bytes | None = None
+    ) -> subprocess.CompletedProcess:
+        """Run git in the checkout. With `stdin` it is fed to git and stdout and stderr are bytes, not text."""
         env = {**os.environ, **AUTHOR, "GIT_TERMINAL_PROMPT": "0"}
         env["GIT_COMMITTER_NAME"], env["GIT_COMMITTER_EMAIL"] = AUTHOR["GIT_AUTHOR_NAME"], AUTHOR["GIT_AUTHOR_EMAIL"]
         if self._has_deploy_key():
@@ -968,8 +972,9 @@ class Publisher:
                 ["git", "-c", "commit.gpgsign=false", *args],
                 cwd=cwd or self._repo,
                 env=env,
+                input=stdin,
                 capture_output=True,
-                text=True,
+                text=stdin is None,
                 check=check,
                 timeout=GIT_TIMEOUT_SECONDS,
             )
@@ -1078,38 +1083,84 @@ class Publisher:
     def read_newest_variants(self, vendor: str) -> dict[str, tuple[int, frozenset[str]]]:
         """`{sku: (N, tasks)}` for the planner: the highest-numbered variant directory `data/<vendor>/<sku>/<N>` of
         origin/<branch> and the names of the tasks that have a `meta.json` in it. Read from the git trees, no
-        checkout; call it after `read_schedule_metas`, which fetched origin/<branch>."""
+        checkout; call it after `read_schedule_metas`, which fetched origin/<branch>. Also reads the `variant.json`
+        of these newest variants in one go for `read_first_seen`."""
         _safe_part(vendor)
         with self._lock:
             listing = self._git("ls-tree", "-r", "--name-only", f"origin/{self._env.git_branch}", f"data/{vendor}/")
-        found: dict[tuple[str, int], set[str]] = {}
-        for line in listing.splitlines():
-            parts = line.split("/")  # data/<vendor>/<sku>/<N>/<task>/meta.json
-            if len(parts) > 3 and parts[3].isdigit():
-                done = found.setdefault((parts[2], int(parts[3])), set())
-                if len(parts) == 6 and parts[5] == "meta.json":
-                    done.add(parts[4])
-        newest: dict[str, tuple[int, frozenset[str]]] = {}
-        for (sku, n), done in found.items():
-            if sku not in newest or n > newest[sku][0]:
-                newest[sku] = (n, frozenset(done))
+            found: dict[tuple[str, int], set[str]] = {}
+            variant_files = set()
+            for line in listing.splitlines():
+                parts = line.split("/")  # data/<vendor>/<sku>/<N>/<task>/meta.json
+                if len(parts) > 3 and parts[3].isdigit():
+                    done = found.setdefault((parts[2], int(parts[3])), set())
+                    if len(parts) == 6 and parts[5] == "meta.json":
+                        done.add(parts[4])
+                    elif len(parts) == 5 and parts[4] == "variant.json":
+                        variant_files.add(line)
+            newest: dict[str, tuple[int, frozenset[str]]] = {}
+            for (sku, n), done in found.items():
+                if sku not in newest or n > newest[sku][0]:
+                    newest[sku] = (n, frozenset(done))
+            wanted = [f"data/{vendor}/{sku}/{n}/variant.json" for sku, (n, _) in sorted(newest.items())]
+            self._variant_files = self._read_files([path for path in wanted if path in variant_files])
         return newest
 
     def read_first_seen(self, vendor: str, sku: str, variant: int) -> datetime | None:
         """When variant `variant` of the SKU first appeared (naive UTC): `first_seen` of its `variant.json` in
         origin/<branch>, read from the git tree, no checkout. None when the file is missing (logged at debug) or
-        has no readable `first_seen` (logged at warning)."""
+        has no readable `first_seen` (logged at warning). The newest variants of the vendor last listed by
+        `read_newest_variants` are already read; any other file is read on its own."""
         path = f"data/{_safe_part(vendor)}/{_safe_part(sku)}/{variant}/variant.json"
         with self._lock:
-            shown = self._run_git(("show", f"origin/{self._env.git_branch}:{path}"), False)
-        if shown.returncode != 0:
+            raw = self._variant_files.get(path)
+            if raw is None:
+                raw = self._read_files([path]).get(path)
+        if raw is None:
             log.debug("no %s in origin/%s", path, self._env.git_branch)
             return None
         try:
-            return datetime.fromisoformat(json.loads(shown.stdout)["first_seen"]).replace(tzinfo=None)
+            return datetime.fromisoformat(json.loads(raw)["first_seen"]).replace(tzinfo=None)
         except (ValueError, KeyError, TypeError) as e:
             log.warning("no readable first_seen in %s: %r", path, e)
             return None
+
+    def _read_files(self, paths: list[str]) -> dict[str, bytes]:
+        """`{path: content}` of the files `paths` of origin/<branch> (a path that is not a file there is left out),
+        read from the git objects, no checkout. Call it under the lock. The clone is blobless: reading a blob it
+        lacks makes git fetch that one blob on its own, a round trip per file (tens of minutes for the SKUs of a
+        vendor after a pod restart empties the workdir). So the missing blobs are listed (`rev-list
+        --missing=print`, which fetches nothing), fetched together, and then all files are read by one `cat-file
+        --batch`."""
+        if not paths:
+            return {}
+        commit = self._git("rev-parse", "--verify", f"origin/{self._env.git_branch}^{{commit}}").strip()
+        listed = "".join(f"{path}\n" for path in paths)
+        objects = self._run_git(
+            ("rev-list", "--objects", "--no-walk", "--missing=print", "--no-object-names", "--stdin"),
+            True, stdin=f"{commit}\n--\n{listed}".encode(),
+        ).stdout.decode()  # fmt: skip
+        missing = [line[1:] for line in objects.splitlines() if line.startswith("?")]
+        if missing:
+            log.info("fetching %d missing blobs of origin/%s", len(missing), self._env.git_branch)
+            # what git's own lazy fetch runs: without the noop negotiation a shallow clone fails "bad revision"
+            fetch = ("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head")
+            fetch += ("--filter=blob:none", "--stdin", "origin")
+            self._run_git(fetch, True, stdin="".join(f"{oid}\n" for oid in missing).encode())
+        out = self._run_git(
+            ("cat-file", "--batch"), True, stdin="".join(f"{commit}:{path}\n" for path in paths).encode()
+        ).stdout
+        files, pos = {}, 0
+        for path in paths:  # "<oid> <type> <size>" and the content, or "<name> missing"
+            end = out.index(b"\n", pos)
+            fields = out[pos:end].split(b" ")
+            pos = end + 1
+            if len(fields) == 3 and fields[2].isdigit():
+                size = int(fields[2])
+                if fields[1] == b"blob":
+                    files[path] = out[pos : pos + size]
+                pos += size + 1
+        return files
 
     def _git_names(self, path: str) -> list[str]:
         """Entry names under `path` in origin/<branch> (no checkout needed)."""
