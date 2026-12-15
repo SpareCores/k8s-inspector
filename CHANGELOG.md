@@ -2,6 +2,14 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-15
+
+The fetcher Pod gets a 512 MiB memory limit, and the memory limit of the capped tasks (geekbench, vllm) is `memory_cap` × (allocatable memory - 512 MiB) while a task with artifacts is not finished (DEV-1269). Task hashes are unchanged, so nothing reruns.
+
+- Before, the fetcher's page cache reached 1.27 GiB on an 8 GiB node while the benchmark ran at its 0.85 limit, and the kubelet evicted the benchmark (`-4` `EVICTED`, retried). Such runs are rerun by the retry; results of finished tasks are unaffected.
+- On a node with artifacts due, geekbench and vllm get 0.85 × 512 MiB (about 450 MB) less memory limit than before.
+- A release Pod of a skipped subtask whose create the API server refused (quota) was never created again, so the fetcher downloaded the skipped model (a 40 GB model on a CPU node). It is now created before the subtask is recorded.
+
 ## 2026-12-10
 
 The benchmark images are rebuilt with resource-tracker 0.1.19 (DEV-1297; sc-images 0a304ce): the catalogue digests are bumped. Task hashes are unchanged, so nothing reruns. `benchmark-passmark` is still on 0.1.17.
