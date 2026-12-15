@@ -647,7 +647,8 @@ def test_fetcher_service_pod(run, cfg):
     c = spec["containers"][0]
     assert "command" not in c and "args" not in c  # the image's ENTRYPOINT is the idle-priority loop
     assert c["image"] == "ghcr.io/sparecores/fetcher:main@sha256:f"
-    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}}
+    # a limit bounds its page cache (reclaimed at the limit, so a big download is not OOM-killed); request 0
+    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}, "limits": {"memory": "536870912"}}
     env = {e["name"]: e for e in c["env"]}
     assert json.loads(env["FETCH_QUEUE"]["value"]) == queue
     assert env["FETCH_ATTEMPT"]["value"] == "oci-vm-1-3f9c1a7e-a2"
@@ -659,6 +660,18 @@ def test_fetcher_service_pod(run, cfg):
     assert pods.pod_cpu_request_millicores(pod) == 1  # counted by the CPU request of the next step Pod
     with pytest.raises(ValueError, match="no digest"):
         pods.render_service(run, 2, ServiceDef("fetcher", "x/f:main"), queue, cfg, node_name="n", owner=OWNER)
+
+
+def test_memory_cap_leaves_room_for_the_fetcher_while_it_runs(run, cfg):
+    t = task("vllm", memory_cap=0.85)
+    kw = {"node_name": "n", "node_allocatable_memory_bytes": 8_000_000_000, "owner": OWNER}
+
+    def limit(**extra):
+        pod = pods.render_step(run, 1, step(container(t)), cfg, **kw, **extra)
+        return pod["spec"]["containers"][0]["resources"]["limits"]["memory"]
+
+    assert limit() == "6800000000"
+    assert limit(fetcher_running=True) == str(int(0.85 * (8_000_000_000 - pods.FETCHER_MEMORY_BYTES)))
 
 
 def test_release_pod_of_a_skipped_subtask(run, cfg):

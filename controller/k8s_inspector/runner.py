@@ -1963,7 +1963,9 @@ class Runner(DbaasMixin):
     def _group_results(self, run: BenchmarkRun, nd: _Node) -> BenchmarkRun:
         """Subtasks that will not run, recorded without a Pod: after a subtask ended with a stop code of its group
         the rest is skipped (`-2`); a group whose setup failed on every image ends `1` with the setup's errors;
-        a subtask the setup's plan skips ends `-2` with its reason. Skipped subtasks release their artifacts."""
+        a subtask the setup's plan skips ends `-2` with its reason. Skipped subtasks release their artifacts, and
+        the release Pods are created before the subtasks are recorded: once they are recorded as finished nothing
+        derives them again, so a failed create must leave them unrecorded."""
         finished = self._finished(run)
         results: list[_Result] = []
         for group in dict.fromkeys(t.group for t in self._selected(run) if t.group):
@@ -1989,11 +1991,10 @@ class Runner(DbaasMixin):
             else:
                 ended = {}
             results += [_Result(t, t.name, *ended[t.name]) for t in due if t.name in ended]
-        run = self._record(run, nd, results)
-        for result in results:
+        for result in results:  # before recording: a refused create (quota) raises and the next pass derives it again
             if result.task and result.task.artifacts:
                 self._release_artifacts(run, nd, result.task, result.key)
-        return run
+        return self._record(run, nd, results)
 
     def _release_artifacts(self, run: BenchmarkRun, nd: _Node, task: TaskDef, key: str) -> None:
         """A task that never ran holds its artifacts for ever: a Pod writes the release markers of its container
@@ -2059,6 +2060,7 @@ class Runner(DbaasMixin):
             owner=self._anchor_owner(run, live),
             gpu_count=nd.gpu_count,
             cpu_millicores=self._step_cpu_millicores(nd, floor=_cpu_refusals(annotations) >= CPU_REFUSALS_FLOOR),
+            fetcher_running=bool(self._due_artifact_tasks(run)),
         )
         if annotations:
             _meta(pod).setdefault("annotations", {}).update(annotations)
@@ -2176,13 +2178,17 @@ class Runner(DbaasMixin):
                         "cannot delete the finished Pod %s, retrying on the next reconcile", name, exc_info=True
                     )
 
+    def _due_artifact_tasks(self, run: BenchmarkRun) -> list[TaskDef]:
+        """The selected tasks with artifacts that are not finished: while there are any, the fetcher Pod runs."""
+        finished = self._finished(run)
+        return [t for t in self._selected(run) if t.artifacts and t.name not in finished]
+
     def _ensure_fetcher(self, run: BenchmarkRun, cfg: Config, live: dict[str, dict], nd: _Node) -> BenchmarkRun:
         """The fetcher service Pod of the attempt exists while a due task has artifacts: it is created before the
         first step is planned (so a big model downloads while the earlier tasks run), its FETCH_QUEUE holding every
         due artifact in run order. A Pod that is gone is created again with what is still due; one that finished
         (evicted, failed) is deleted and created on the next pass."""
-        finished = self._finished(run)
-        due = [t for t in self._selected(run) if t.artifacts and t.name not in finished]
+        due = self._due_artifact_tasks(run)
         if not due:
             return run
         service = tasks.get_service("fetcher")
@@ -2289,6 +2295,9 @@ class Runner(DbaasMixin):
             if c.task.images and not c.task.setup and code != 0:  # the subtask after a successful setup
                 message = f"benchmark failed on {steps.image_label(c.image)} after successful setup ({message or code})"
             results.append(_Result(c.task, c.key, code, message, outcome, verdict, c.image, pod_name))
+        for c in step.containers:  # no sc-run message (pull timeout, admission refused, deadline): no release either
+            if c.task.artifacts and c.key not in retried and not outcomes[c.key].from_sc_run:
+                self._release_artifacts(run, nd, c.task, c.key)  # before recording and deleting: see `_group_results`
         if stuck or retry:
             self.kube.delete("pod", pod_name)  # right before recording: nothing may flush from it before that
             for stuck_key in stuck:
@@ -2302,9 +2311,6 @@ class Runner(DbaasMixin):
             nd.facts.boot_time = next((o.btime for o in outcomes.values() if o.btime), nd.facts.boot_time)
         fallback_step = replace(retry, name=f"{step.name}-cpu") if retry else None
         run = self._record(run, nd, results, end_step=retry is None, next_step=fallback_step, fallback=True)
-        for c in step.containers:  # no sc-run message (pull timeout, admission refused, deadline): no release either
-            if c.task.artifacts and c.key not in retried and not outcomes[c.key].from_sc_run:
-                self._release_artifacts(run, nd, c.task, c.key)
         if is_probe:
             self._learn_probe_facts(run, nd)
             self._write_run_json(run, nd)

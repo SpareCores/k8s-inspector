@@ -18,7 +18,7 @@ from lightkube import ApiError
 from k8s_inspector import crd, keeper, launch, pods, spot, steps, tasks
 from k8s_inspector import kube as kube_mod
 from k8s_inspector import runner as runner_mod
-from k8s_inspector.kube import WatchEvent
+from k8s_inspector.kube import Forbidden, WatchEvent
 from k8s_inspector.model import (
     AttemptOutcome,
     AttemptStatus,
@@ -538,6 +538,35 @@ def test_a_setup_that_ends_without_an_sc_run_message_releases_under_its_image_ke
     pods = created_pods(h)
     assert "release-vllm-setup-benchmark-vllm-cpu" in pods and "release-vllm-setup-benchmark-vllm-cpu-avx2" in pods
     assert "release-vllm--setup" not in pods
+
+
+def test_a_refused_release_create_is_derived_again_on_the_next_pass(h):
+    h.start(["vllm"])
+    plan = {"skip": {"casperhansen/llama-3.3-70b-instruct-awq": "model does not fit the memory"}}
+    h.storage.objects[object_key(h.run_key(), CPU_SETUP, "stdout")] = b"log\n" + json.dumps(plan).encode() + b"\n"
+    create = h.kube.create
+
+    def quota(kind, manifest):
+        if "-release-" in manifest["metadata"]["name"]:
+            raise Forbidden("exceeded quota: benchmark-pods")
+        return create(kind, manifest)
+
+    h.kube.create = quota
+    refused = 0
+    for _ in range(40):
+        try:
+            h.runner.reconcile(h.name)
+        except Forbidden:
+            refused += 1
+            break
+        h.cluster.react()
+    assert refused == 1
+    assert h.codes()["vllm__llama_70b"] == (None, None)  # not recorded as skipped: the next pass derives it again
+    h.kube.create = create  # the quota has room again
+    run = h.drive()
+    assert created_pods(h).count("release-vllm--llama-70b") == 1
+    assert h.codes()["vllm__llama_70b"] == (-2, "skipped: model does not fit the memory")
+    assert run.status.phase == RunPhase.PUBLISHING
 
 
 def test_setup_runs_once_and_its_plan_gives_budget_and_skips(h):

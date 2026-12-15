@@ -61,6 +61,13 @@ STEP_SLACK = timedelta(minutes=5)
 STEP_VERSION = timedelta(minutes=1)
 STEP_UPLOAD = timedelta(minutes=10)
 ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (sc-run exec --artifact-timeout)
+# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet); the rest of its usage is
+# page cache and write buffers of the files it writes, which count in its cgroup but are reclaimed at the limit (a
+# 3.9 GB xet download of one Qwen2.5-7B shard finished under a 512 MiB limit without an OOM kill; an
+# unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with the benchmark at its limit the kubelet evicted the
+# benchmark at memory.available < 50Mi). The benchmark's limit (`memory_cap` x allocatable) is computed on the
+# allocatable minus this while a fetcher runs on the node, so both together never exceed the node's allocatable.
+FETCHER_MEMORY_BYTES = 512 * 1024 * 1024
 FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
 BOOTSTRAP_WAIT_SECONDS = 3600  # the bootstrap of a DBaaS run waits this long for the database to accept connections
@@ -394,6 +401,7 @@ def _step_container(
     allocatable: int,
     cpu_millicores: int,
     db_secret: str | None,
+    reserved_memory: int,
 ) -> dict:
     task = container.task
     spool = f"{HEARTBEAT_ROOT}/{run_id}/{container.key}"
@@ -440,7 +448,7 @@ def _step_container(
         mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
     resources: dict = {"requests": {"cpu": f"{cpu_millicores}m", "memory": "0"}}
     if task.memory_cap is not None:
-        resources["limits"] = {"memory": str(int(task.memory_cap * allocatable))}
+        resources["limits"] = {"memory": str(int(task.memory_cap * (allocatable - reserved_memory)))}
     if gpu_runtime and gpu_count and single:
         # Extended resources are exclusive: only a single-container step can claim every GPU.
         resources.setdefault("limits", {})["nvidia.com/gpu"] = str(gpu_count)
@@ -483,6 +491,7 @@ def render_step(
     owner: OwnerRef,
     gpu_count: int = 0,
     cpu_millicores: int = CPU_FLOOR_M,
+    fetcher_running: bool = False,
 ) -> dict:
     """A step Pod (objects.md "Step Pod"): `nodeName`, bare Pod, `hostNetwork` (false iff every task has
     `host_network: false`), `dnsPolicy: Default`, `hostPID` iff any task has `host_pid`, `runtimeClassName: nvidia`
@@ -494,7 +503,8 @@ def render_step(
     + resource-tracker/nice wrapper + command>]`, `privileged` + `seccompProfile: Unconfined`, requests
     `cpu <cpu_millicores split evenly over the containers>, memory 0` (explicit: no LimitRange default request
     applies), memory limit =
-    `task.memory_cap * node_allocatable_memory_bytes` when set (no CPU limits ever), `terminationMessagePolicy:
+    `task.memory_cap * (node_allocatable_memory_bytes - FETCHER_MEMORY_BYTES while `fetcher_running`)` when set (no
+    CPU limits ever), `terminationMessagePolicy:
     File`, env: `TRACKER_*` (project, job name, external run id
     = `run_id`, output path in the spool, `TRACKER_RENICE=19`) + `HF_TOKEN` for llm/vllm only + secrets from
     `inspector-secrets` (`task.secrets`) + `task.env` + `container.env`. Volumes: hostPath
@@ -539,6 +549,7 @@ def render_step(
                     gpu_count=gpu_count,
                     single=single,
                     allocatable=node_allocatable_memory_bytes,
+                    reserved_memory=FETCHER_MEMORY_BYTES if fetcher_running else 0,
                     cpu_millicores=max(CONTAINER_FLOOR_M, max(CPU_FLOOR_M, cpu_millicores) // len(step.containers)),
                     db_secret=db_secret_name(run.name) if c.task.dbaas else None,
                 )
@@ -646,7 +657,7 @@ def render_service(
     /models, the Secret keys of `service.secrets` and `FETCH_QUEUE` (the ordered `steps.fetch_queue` JSON, the
     controller cannot write the hostPath itself). No `command`: the image's ENTRYPOINT is the loop and runs it at
     idle CPU and disk priority (`chrt --idle`, `ionice -c3`). CPU request 1m, so it takes nothing of the
-    benchmark's share."""
+    benchmark's share; memory request 0 and limit `FETCHER_MEMORY_BYTES`."""
     return {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -679,7 +690,10 @@ def render_service(
                             for key in service.secrets
                         ],
                     ],
-                    "resources": {"requests": {"cpu": "1m", "memory": "0"}},
+                    "resources": {
+                        "requests": {"cpu": "1m", "memory": "0"},
+                        "limits": {"memory": str(FETCHER_MEMORY_BYTES)},
+                    },
                     "volumeMounts": [{"name": "models", "mountPath": "/models"}],
                 }
             ],

@@ -155,13 +155,19 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
   a stop code, or its group's setup failed), and one whose step ended without a message from `sc-run` (image pull
   timeout, admission refused, deadline kill), never writes its release: the controller creates a short Pod from the `sc-run` image
   (role `service`, `<anchor>-release-<key>`) that runs `sc-run release --holder <key> --artifact ...` as soon as it
-  records the subtask, so the files of a model nobody will use are deleted. (The queue is seeded before the setup runs;
+  records the subtask, so the files of a model nobody will use are deleted. The Pod is created before the subtask is
+  recorded: a create the API server refuses (quota) fails the pass, and the next pass derives the same release again. (The queue is seeded before the setup runs;
   a skipped subtask's artifact can already be downloaded or queued.)
 - **Disk.** The fetcher starts a download only while the free space is at least size × 1.1 + 20 GiB (size from an HTTP
   HEAD or the Hugging Face API), otherwise it waits for releases; an artifact that cannot fit even when every ready
   artifact is deleted is `.failed` (`insufficient disk`).
 - **Priority.** CPU request 1m; the image's ENTRYPOINT runs the loop as `chrt --idle 0 ionice -c3`, so the downloads
   take only what the benchmark leaves.
+- **Memory.** Request 0, limit 512 MiB. The fetcher streams to disk, so its own memory is a few tens of MiB; the
+  rest is page cache and write buffers of the files it writes, which count in its cgroup and are reclaimed at the
+  limit (a download is never OOM-killed for it). Without a limit that cache grew to 1.27 GiB on an 8 GiB node and the
+  kubelet evicted the benchmark. While a task with artifacts is not finished, the memory limit of a capped task
+  (`memory_cap`) is computed on the node's allocatable memory minus these 512 MiB.
 
 ## Services
 
