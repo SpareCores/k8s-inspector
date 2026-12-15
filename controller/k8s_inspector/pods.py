@@ -61,13 +61,15 @@ STEP_SLACK = timedelta(minutes=5)
 STEP_VERSION = timedelta(minutes=1)
 STEP_UPLOAD = timedelta(minutes=10)
 ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (sc-run exec --artifact-timeout)
-# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet); the rest of its usage is
-# page cache and write buffers of the files it writes, which count in its cgroup but are reclaimed at the limit (a
-# 3.9 GB xet download of one Qwen2.5-7B shard finished under a 512 MiB limit without an OOM kill; an
-# unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with the benchmark at its limit the kubelet evicted the
-# benchmark at memory.available < 50Mi). The benchmark's limit (`memory_cap` x allocatable) is computed on the
-# allocatable minus this while a fetcher runs on the node, so both together never exceed the node's allocatable.
-FETCHER_MEMORY_BYTES = 512 * 1024 * 1024
+# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet), whose anonymous memory is
+# bounded by the fetcher image's HF_XET_* settings (8 parallel range downloads, 64 MiB reconstruction buffers), not by
+# the file size: peak 480 MiB for the 9 GB phi-4 GGUF and 350 MiB for a 3.9 GB shard (xet's defaults need about 2 GiB
+# when it sees 16 GiB and are killed at 512 MiB), so 1 GiB leaves 2x margin. An unlimited fetcher cached 1.27 GiB on
+# an 8 GiB node, and with the benchmark at its limit the kubelet evicted the benchmark at memory.available < 50Mi.
+# The benchmark's limit (`memory_cap` x allocatable) is computed on the allocatable minus this while a fetcher runs on
+# the node, so both together never exceed the node's allocatable. A fetcher image without those settings needs a
+# bigger limit.
+FETCHER_MEMORY_BYTES = 1024 * 1024 * 1024
 FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
 BOOTSTRAP_WAIT_SECONDS = 3600  # the bootstrap of a DBaaS run waits this long for the database to accept connections

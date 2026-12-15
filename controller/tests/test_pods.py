@@ -647,8 +647,8 @@ def test_fetcher_service_pod(run, cfg):
     c = spec["containers"][0]
     assert "command" not in c and "args" not in c  # the image's ENTRYPOINT is the idle-priority loop
     assert c["image"] == "ghcr.io/sparecores/fetcher:main@sha256:f"
-    # a limit bounds its page cache (reclaimed at the limit, so a big download is not OOM-killed); request 0
-    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}, "limits": {"memory": "536870912"}}
+    # a limit bounds its page cache and xet's (bounded by the image's HF_XET_* settings, about 0.5 GiB); request 0
+    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}, "limits": {"memory": "1073741824"}}
     env = {e["name"]: e for e in c["env"]}
     assert json.loads(env["FETCH_QUEUE"]["value"]) == queue
     assert env["FETCH_ATTEMPT"]["value"] == "oci-vm-1-3f9c1a7e-a2"

@@ -2,6 +2,13 @@
 
 Changes that can affect benchmark results or how to read them, newest first, one dated section per change.
 
+## 2026-12-16
+
+The fetcher Pod's memory limit is 1 GiB (was 512 MiB), and the memory limit of the capped tasks (geekbench, vllm) is `memory_cap` × (allocatable memory - 1 GiB) while a task with artifacts is not finished (DEV-1269). Task hashes are unchanged, so nothing reruns.
+
+- The fetcher was OOM-killed at 512 MiB while downloading a 9 GB model with `hf download` (xet). The fetcher image now bounds xet's memory (sc-images fetcher image, peak about 480 MiB for any file size); this change needs that image's digest in the catalogue.
+- On a node with artifacts due, geekbench and vllm get 0.85 × 512 MiB (about 450 MB) less memory limit than with the 512 MiB reservation.
+
 ## 2026-12-15
 
 The fetcher Pod gets a 512 MiB memory limit, and the memory limit of the capped tasks (geekbench, vllm) is `memory_cap` × (allocatable memory - 512 MiB) while a task with artifacts is not finished (DEV-1269). Task hashes are unchanged, so nothing reruns.
