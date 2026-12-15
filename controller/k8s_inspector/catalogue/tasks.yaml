@@ -305,7 +305,7 @@ tasks:
   # Might be slow on some machines. The image's default CMD is part of the entrypoint.
   - name: passmark
     image: ghcr.io/sparecores/benchmark-passmark:main
-    digest: sha256:7ca48ad05f40c5b0a43ef115d482d60c9a2ca631b0ac1e4b9894b6b7cd8be3c7
+    digest: sha256:3762037a6c981fe2c5077155221602356123a8e312650a0c13fa972e032ddf8f
     entrypoint: [/usr/local/bin/resource-tracker, --, /usr/local/bin/passmark.sh]
     command: null
     timeout: 1h
