@@ -163,12 +163,14 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
   artifact is deleted is `.failed` (`insufficient disk`).
 - **Priority.** CPU request 1m; the image's ENTRYPOINT runs the loop as `chrt --idle 0 ionice -c3`, so the downloads
   take only what the benchmark leaves.
-- **Memory.** Request 0, limit 1 GiB. The anonymous memory of `hf download` (xet) is bounded by the image's `HF_XET_*`
-  settings (8 parallel range downloads, 64 MiB reconstruction buffers), not by the file size: peak 480 MiB for a 9 GB
-  file and 350 MiB for a 3.9 GB file (xet's defaults need about 2 GiB and were OOM-killed at 512 MiB). The page cache
-  of the written files counts in the cgroup and is reclaimed at the limit. Without a limit that cache grew to 1.27 GiB
+- **Memory.** Request 0, limit 1 GiB. Under a cgroup limit xet already derives small buffers (64/16/264 MB); what drove
+  `hf download` over 512 MiB was its adaptive download concurrency, so the image fixes it at 8
+  (`HF_XET_FIXED_DOWNLOAD_CONCURRENCY`), which bounds the anonymous memory regardless of the file size: peak 480 MiB for
+  a 9 GB file and 350 MiB for a 3.9 GB file (about 2 GiB with xet's defaults and no cgroup limit). The page cache of
+  the written files counts in the cgroup and is reclaimed at the limit. Without a limit that cache grew to 1.27 GiB
   on an 8 GiB node and the kubelet evicted the benchmark. While a task with artifacts is not finished, the memory limit
-  of a capped task (`memory_cap`) is computed on the node's allocatable memory minus this 1 GiB.
+  of a capped task (`memory_cap`) is computed on the node's allocatable memory minus this 1 GiB, or minus a quarter of
+  the allocatable on a node with under 4 GiB allocatable.
 
 ## Services
 

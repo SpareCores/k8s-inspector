@@ -61,15 +61,18 @@ STEP_SLACK = timedelta(minutes=5)
 STEP_VERSION = timedelta(minutes=1)
 STEP_UPLOAD = timedelta(minutes=10)
 ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (sc-run exec --artifact-timeout)
-# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet), whose anonymous memory is
-# bounded by the fetcher image's HF_XET_* settings (8 parallel range downloads, 64 MiB reconstruction buffers), not by
-# the file size: peak 480 MiB for the 9 GB phi-4 GGUF and 350 MiB for a 3.9 GB shard (xet's defaults need about 2 GiB
-# when it sees 16 GiB and are killed at 512 MiB), so 1 GiB leaves 2x margin. An unlimited fetcher cached 1.27 GiB on
-# an 8 GiB node, and with the benchmark at its limit the kubelet evicted the benchmark at memory.available < 50Mi.
-# The benchmark's limit (`memory_cap` x allocatable) is computed on the allocatable minus this while a fetcher runs on
-# the node, so both together never exceed the node's allocatable. A fetcher image without those settings needs a
-# bigger limit.
+# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet). Under a cgroup limit xet
+# derives small buffers (64/16/264 MB), but its adaptive download concurrency (up to 64) still drove it to about
+# 470 MiB for the 9 GB phi-4 GGUF at a 512 MiB limit, where it was OOM-killed in the cluster (and about 2 GiB without
+# a cgroup limit). The fetcher image fixes the concurrency at 8 (HF_XET_FIXED_DOWNLOAD_CONCURRENCY), which bounds the
+# anonymous memory regardless of the file size: peak 480 MiB for the 9 GB file and 350 MiB for a 3.9 GB shard, so
+# 1 GiB leaves 2x margin. An unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with the benchmark at its limit
+# the kubelet evicted the benchmark at memory.available < 50Mi. The benchmark's limit (`memory_cap` x allocatable) is
+# computed on the allocatable minus this while a fetcher runs on the node, so both together never exceed the node's
+# allocatable; on a small node only a quarter of the allocatable is reserved (`FETCHER_MAX_NODE_SHARE`). A fetcher
+# image without those settings needs a bigger limit.
 FETCHER_MEMORY_BYTES = 1024 * 1024 * 1024
+FETCHER_MAX_NODE_SHARE = 4  # the benchmark's limit leaves at most 1/4 of the node's allocatable for the fetcher
 FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
 BOOTSTRAP_WAIT_SECONDS = 3600  # the bootstrap of a DBaaS run waits this long for the database to accept connections
@@ -450,7 +453,9 @@ def _step_container(
         mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
     resources: dict = {"requests": {"cpu": f"{cpu_millicores}m", "memory": "0"}}
     if task.memory_cap is not None:
-        resources["limits"] = {"memory": str(int(task.memory_cap * (allocatable - reserved_memory)))}
+        reserved = min(reserved_memory, allocatable // FETCHER_MAX_NODE_SHARE)
+        if limit := int(task.memory_cap * (allocatable - reserved)):  # 0: allocatable unknown, no limit
+            resources["limits"] = {"memory": str(limit)}
     if gpu_runtime and gpu_count and single:
         # Extended resources are exclusive: only a single-container step can claim every GPU.
         resources.setdefault("limits", {})["nvidia.com/gpu"] = str(gpu_count)
@@ -505,8 +510,8 @@ def render_step(
     + resource-tracker/nice wrapper + command>]`, `privileged` + `seccompProfile: Unconfined`, requests
     `cpu <cpu_millicores split evenly over the containers>, memory 0` (explicit: no LimitRange default request
     applies), memory limit =
-    `task.memory_cap * (node_allocatable_memory_bytes - FETCHER_MEMORY_BYTES while `fetcher_running`)` when set (no
-    CPU limits ever), `terminationMessagePolicy:
+    `task.memory_cap * (node_allocatable_memory_bytes - min(FETCHER_MEMORY_BYTES, allocatable / 4) while
+    `fetcher_running`)` when set and positive (no CPU limits ever), `terminationMessagePolicy:
     File`, env: `TRACKER_*` (project, job name, external run id
     = `run_id`, output path in the spool, `TRACKER_RENICE=19`) + `HF_TOKEN` for llm/vllm only + secrets from
     `inspector-secrets` (`task.secrets`) + `task.env` + `container.env`. Volumes: hostPath

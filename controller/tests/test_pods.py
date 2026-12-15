@@ -674,6 +674,24 @@ def test_memory_cap_leaves_room_for_the_fetcher_while_it_runs(run, cfg):
     assert limit(fetcher_running=True) == str(int(0.85 * (8_000_000_000 - pods.FETCHER_MEMORY_BYTES)))
 
 
+def test_memory_cap_reserves_at_most_a_quarter_of_a_small_node_for_the_fetcher(run, cfg):
+    t = task("geekbench", memory_cap=0.85)
+    mib = 1024 * 1024
+
+    def limit(allocatable, fetcher_running=True):
+        kw = {"node_name": "n", "node_allocatable_memory_bytes": allocatable, "owner": OWNER}
+        pod = pods.render_step(run, 1, step(container(t)), cfg, fetcher_running=fetcher_running, **kw)
+        return int(pod["spec"]["containers"][0]["resources"]["limits"]["memory"])
+
+    # Vultr 1 GiB and 2 GiB nodes (docs/explanation/node-profile.md): 1 GiB of 581 MiB would be negative
+    assert limit(581 * mib) == int(0.85 * (581 * mib - 581 * mib // 4))
+    assert limit(1587 * mib) == int(0.85 * (1587 * mib - 1587 * mib // 4))
+    assert limit(8000 * mib) == int(0.85 * (8000 * mib - 1024 * mib))  # a big enough node reserves the full limit
+    assert limit(581 * mib, fetcher_running=False) == int(0.85 * 581 * mib)
+    pod = pods.render_step(run, 1, step(container(t)), cfg, node_name="n", node_allocatable_memory_bytes=0, owner=OWNER)
+    assert "limits" not in pod["spec"]["containers"][0]["resources"]  # allocatable unknown: never a limit <= 0
+
+
 def test_release_pod_of_a_skipped_subtask(run, cfg):
     pod = pods.render_release(run, 1, ARTIFACT_TASK, ARTIFACT_TASK.name, cfg, node_name="n", owner=OWNER)
     assert pod["metadata"]["name"] == "oci-vm-1-3f9c1a7e-a1-release-llm--phi-4"
