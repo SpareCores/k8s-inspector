@@ -13,7 +13,7 @@ New task group `llm_v2`: the llama.cpp benchmark with build `b13326` and the new
 
 - Models, smallest first, all plain Q4_K_M: Qwen3.5 0.8B and 9B and Gemma 4 31B (unsloth), our own quantization of Gemma 4 26B-A4B, Qwen4 35B-A3B (ggml-org, 3 split files), Llama 3.3 70B (the same file as `llm`). The tasks are `llm_v2__<model>`; Llama 3.3 70B has results under both `llm__llama_3_3_70b` (b4753) and `llm_v2__llama_3_3_70b` (b13326), which are not comparable.
 - Exit code 5 of the image (the model's files times 1.2 do not fit RAM + VRAM, nothing measured) is a stop code next to 3: the larger models after it are skipped (`-2`).
-- Not final yet: the digest of the `llm_v2` image and the URL of the Gemma 4 26B-A4B file are placeholders, so the task must not be deployed before the sc-images PR (split GGUF support) is merged and both are filled in.
+- Not final yet: the digest of the `llm_v2` image is a placeholder, so the task must not be deployed before the sc-images PR (split GGUF support) is merged and the digest is filled in.
 
 ## 2026-12-15
 

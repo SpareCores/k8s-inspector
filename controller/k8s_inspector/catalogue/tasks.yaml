@@ -368,8 +368,8 @@ tasks:
   # model (Qwen4) is split into 3 GGUF files, one artifact per part, and the first part is the model URL. A model
   # that does not fit RAM + VRAM exits with 5 (the image's fit check), which skips the larger models like 3 does.
   # Llama 3.3 70B shares the artifact of `llm` (same id and URL), so a node holds the file once.
-  # PLACEHOLDERS: the image digest (until the sc-images PR with multi-part support is merged and published) and the
-  # Gemma 4 26B-A4B URL (our own quantization; the CDN path still needs its sha12).
+  # PLACEHOLDER: the image digest, until the sc-images PR with multi-part support is merged and published.
+  # Gemma 4 26B-A4B is our own quantization on the CDN (sha256 e6ae9bafe5624ab8..., 16,796,017,216 bytes).
   - name: llm_v2
     image: ghcr.io/sparecores/benchmark-llm:llama-b13326
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000  # PLACEHOLDER
@@ -392,12 +392,11 @@ tasks:
           - id: llm_v2_qwen3_5_9b
             url: https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf
         timeout: 30m
-      # PLACEHOLDER URL: replace SHA12PLACEHOLDER with the sha12 of the published file
       - name: gemma_4_26b_a4b
-        command: --model-urls https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/SHA12PLACEHOLDER/gemma-4-26B-A4B-it-Q4_K_M.gguf --no-download --keep-models
+        command: --model-urls https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/e6ae9bafe562/gemma-4-26B-A4B-it-Q4_K_M.gguf --no-download --keep-models
         artifacts:
           - id: llm_v2_gemma_4_26b_a4b
-            url: https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/SHA12PLACEHOLDER/gemma-4-26B-A4B-it-Q4_K_M.gguf
+            url: https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/e6ae9bafe562/gemma-4-26B-A4B-it-Q4_K_M.gguf
         timeout: 40m
       - name: gemma_4_31b
         command: --model-urls https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf --no-download --keep-models
