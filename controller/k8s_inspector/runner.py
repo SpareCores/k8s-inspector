@@ -2201,7 +2201,8 @@ class Runner(DbaasMixin):
             return run
         pod = pods.render_service(
             run, run.status.attempt, service, steps.fetch_queue(due), cfg,
-            node_name=nd.facts.node_name, owner=self._anchor_owner(run, live),
+            node_name=nd.facts.node_name, node_allocatable_memory_bytes=nd.facts.allocatable_memory_bytes,
+            owner=self._anchor_owner(run, live),
         )  # fmt: skip
         self._create("pod", pod)
         return run
