@@ -462,5 +462,5 @@ tasks:
 services:
   - name: fetcher
     image: ghcr.io/sparecores/fetcher:main
-    digest: sha256:e9742190a709e70a498c12579d0e5a5bd48e61919a44d6d08d410fd638863c9a
+    digest: sha256:0fd1118505fb4182f523c5e5dc5c75c7519169dd4e0698d6ceb8648ee0184f1d
     secrets: [huggingface]
