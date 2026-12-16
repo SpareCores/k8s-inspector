@@ -36,7 +36,7 @@
 #   `--tasks` never includes these; naming them in `--tasks` does (without `--force` Keeper still checks them).
 # - DBaaS tasks have `dbaas: true` (the legacy DbaasDbTask, which also sets `workload_proxy`). They run only in a DBaaS
 #   run (explicit task name); an empty task list means every server task.
-# - Groups: an entry with `subtasks` is a group (llm, vllm), not a task. Each subtask `{name, command, artifacts,
+# - Groups: an entry with `subtasks` is a group (llm, llm_v2, vllm), not a task. Each subtask `{name, command, artifacts,
 #   timeout, revision}` is the task `<group>__<name>` with the group's other keys; its `command` is the group's
 #   command plus its own, so its hash changes with the group's image or command (every subtask reruns) and with its
 #   own command, artifacts or revision (only it reruns). `timeout` is optional on the group. `stop_codes`: an exit code
@@ -356,6 +356,66 @@ tasks:
           - id: llm_phi_4
             url: https://huggingface.co/microsoft/phi-4-gguf/resolve/b1e764cfdbdd0a3ed824d6a8424129eb0a2232ff/phi-4-q4.gguf
         timeout: 40m
+      - name: llama_3_3_70b
+        command: --model-urls https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/7bcd751e48e909680bd2168359dcf7fb53b12da8/Llama-3.3-70B-Instruct-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_llama_3_3_70b
+            url: https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/7bcd751e48e909680bd2168359dcf7fb53b12da8/Llama-3.3-70B-Instruct-Q4_K_M.gguf
+        timeout: 60m
+
+  # The llm group with the new llama.cpp build and model lineup (DEV-1297, a separate group so that the results of both
+  # lineups keep their own subtask keys: llama 3.3 70B runs in both). Plain Q4_K_M files in ascending size; the largest
+  # model (Qwen4) is split into 3 GGUF files, one artifact per part, and the first part is the model URL. A model
+  # that does not fit RAM + VRAM exits with 5 (the image's fit check), which skips the larger models like 3 does.
+  # Llama 3.3 70B shares the artifact of `llm` (same id and URL), so a node holds the file once. llm_v2 runs before llm
+  # (priority 12.5 < 13): the other way round, the 70B that llm fetches early stays held until llm_v2's last subtask and
+  # the fetcher counts it as releasable for Qwen4 (needs ~52 GB), which stalls on nodes with 68-95 GB of /models.
+  # Gemma 4 26B-A4B is LM Studio's plain Q4_K_M (no imatrix, llama.cpp b10069, 16,796,017,248 bytes): unsloth publishes only UD
+  # quants of it and bartowski's use an imatrix.
+  - name: llm_v2
+    image: ghcr.io/sparecores/benchmark-llm:llama-b13326
+    digest: sha256:e488ac038f295d6d731625a9cdb1cd81999e97f82c511f43a504b601957be2be
+    entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
+    version_command: --version
+    priority: 12.5  # before llm (13): see the shared 70B artifact above
+    models_cache: true
+    secrets: [sentinel, huggingface]
+    stop_codes: [3, 5]
+    subtasks:
+      - name: qwen3_5_0_8b
+        command: --model-urls https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_v2_qwen3_5_0_8b
+            url: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf
+        timeout: 15m
+      - name: qwen3_5_9b
+        command: --model-urls https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_v2_qwen3_5_9b
+            url: https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf
+        timeout: 30m
+      - name: gemma_4_26b_a4b
+        command: --model-urls https://huggingface.co/lmstudio-community/gemma-4-26B-A4B-it-GGUF/resolve/f6e6747823b2912661935db7e0009287c4838073/gemma-4-26B-A4B-it-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_v2_gemma_4_26b_a4b
+            url: https://huggingface.co/lmstudio-community/gemma-4-26B-A4B-it-GGUF/resolve/f6e6747823b2912661935db7e0009287c4838073/gemma-4-26B-A4B-it-Q4_K_M.gguf
+        timeout: 40m
+      - name: gemma_4_31b
+        command: --model-urls https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_v2_gemma_4_31b
+            url: https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf
+        timeout: 40m
+      - name: qwen4_35b_a3b
+        command: --model-urls https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7cd686ae33d406931faf76db98fc6cb9c06/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf --no-download --keep-models
+        artifacts:
+          - id: llm_v2_qwen4_35b_a3b_1
+            url: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7cd686ae33d406931faf76db98fc6cb9c06/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
+          - id: llm_v2_qwen4_35b_a3b_2
+            url: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7cd686ae33d406931faf76db98fc6cb9c06/Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf
+          - id: llm_v2_qwen4_35b_a3b_3
+            url: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7cd686ae33d406931faf76db98fc6cb9c06/Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf
+        timeout: 60m
       - name: llama_3_3_70b
         command: --model-urls https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/7bcd751e48e909680bd2168359dcf7fb53b12da8/Llama-3.3-70B-Instruct-Q4_K_M.gguf --no-download --keep-models
         artifacts:

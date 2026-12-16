@@ -35,7 +35,7 @@ and `dbaas_tasks.py`; the task list, images, commands, timeouts and priorities a
 | `spot` | bool, default true | false forces on-demand for runs containing the task (`stressnglongrun`) |
 | `models_cache` | bool | mount the per-node model cache at `/models` (llm, vllm) |
 
-A group entry (`llm`, `vllm`) adds `subtasks`, `setup` and `stop_codes` and has no `timeout` of its own needed; see
+A group entry (`llm`, `llm_v2`, `vllm`) adds `subtasks`, `setup` and `stop_codes` and has no `timeout` of its own needed; see
 [Task groups](#task-groups). Services have their own section, [Services](#services).
 
 Eligibility rules (memory, vCPU, GPU, storage, allowlists, credits) are not catalogue fields: they come from Keeper
@@ -65,10 +65,19 @@ An entry with `subtasks` is a group, not a task. `llm` has one subtask per GGUF 
 `llm__qwen_0_5b`, `llm__gemma_2b`, `llm__llama_7b`, `llm__phi_4`, `llm__llama_3_3_70b`), `vllm` one per Hugging Face
 model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`, `vllm__phi_4`, `vllm__llama_70b`).
 
+`llm_v2` is the llm group with the llama.cpp build `b13326` image (`benchmark-llm:llama-b13326`) and the new model lineup
+(DEV-1297), in ascending size order: `llm_v2__qwen3_5_0_8b`, `llm_v2__qwen3_5_9b`, `llm_v2__gemma_4_26b_a4b`,
+`llm_v2__gemma_4_31b`, `llm_v2__qwen4_35b_a3b`, `llm_v2__llama_3_3_70b`. It is a separate group so that both lineups keep
+their own results: `llm__llama_3_3_70b` (build `b4753`) and `llm_v2__llama_3_3_70b` (build `b13326`) are two tasks with
+two hashes and two result folders. Every model is a plain Q4_K_M file; Gemma 4 26B-A4B is LM Studio's (lmstudio-community: no imatrix, llama.cpp b10069), because unsloth publishes only UD quants of it and bartowski's use an imatrix. Qwen4 is split into 3 GGUF files: the subtask has
+one `url` artifact per part (the fetcher downloads all three) and `--model-urls` gets the URL of the first part, from which
+the image derives the others. Llama 3.3 70B has the same artifact (id and URL) as in `llm`, so a node downloads it once; `llm_v2` has priority 12.5 and runs before `llm` (13), so that the shared file is not held by `llm` while Qwen4 needs the disk. The
+image skips a model whose files times 1.2 do not fit RAM + VRAM with exit code `5`, a stop code in this group.
+
 | Key | Meaning |
 |---|---|
 | `subtasks` | list of `{name, command, artifacts, timeout, revision, image, digest}`; `timeout` defaults to the group's. Each is the task `<group>__<name>` and carries the group's other keys (image, ladder, entrypoint, secrets, `env`, ...). They run in list order, inside the priority slot of the group, one Pod at a time. `image` and `digest` run the subtask in its own image, for example another tag of the group's image, instead of the group's (`digest` needs `image`; without a `digest` the subtask has no image reference, as for a task); the subtask hashes with that image and its Pod and `meta.json` use it. Not allowed in a group with a `setup` or an `images` ladder, whose subtasks run in the image the setup chose |
-| `stop_codes` | exit codes of a subtask that skip the rest of the group (llm and vllm: `3`, the image's stop: the first token count failed, the vLLM stop ladder). The subtask keeps its partial output and its real exit code, final like any task's own exit code; the subtasks after it are `-2` `skipped: <key> failed` |
+| `stop_codes` | exit codes of a subtask that skip the rest of the group (llm and vllm: `3`, the image's stop: the first token count failed, the vLLM stop ladder; llm_v2: `3` and `5`, the model does not fit RAM + VRAM, so the larger models after it will not either). The subtask keeps its partial output and its real exit code, final like any task's own exit code; the subtasks after it are `-2` `skipped: <key> failed` |
 | `setup` | `{command, timeout, artifacts}`: see below (`artifacts` optional) |
 
 Every subtask is scheduled, run, published and judged on its own: `schedule/<key>/meta.json`, `<key>/` in the variant
