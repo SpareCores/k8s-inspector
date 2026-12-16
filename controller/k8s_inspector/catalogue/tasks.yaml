@@ -371,7 +371,8 @@ tasks:
   # (priority 12.5 < 13): the other way round, the 70B that llm fetches early stays held until llm_v2's last subtask and
   # the fetcher counts it as releasable for Qwen4 (needs ~52 GB), which stalls on nodes with 68-95 GB of /models.
   # PLACEHOLDER: the image digest, until the sc-images PR with multi-part support is merged and published.
-  # Gemma 4 26B-A4B is our own quantization on the CDN (sha256 e6ae9bafe5624ab8..., 16,796,017,216 bytes).
+  # Gemma 4 26B-A4B is LM Studio's plain Q4_K_M (no imatrix, llama.cpp b10069, 16,796,017,248 bytes): unsloth publishes only UD
+  # quants of it and bartowski's use an imatrix.
   - name: llm_v2
     image: ghcr.io/sparecores/benchmark-llm:llama-b13326
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000  # PLACEHOLDER
@@ -395,10 +396,10 @@ tasks:
             url: https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf
         timeout: 30m
       - name: gemma_4_26b_a4b
-        command: --model-urls https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/e6ae9bafe562/gemma-4-26B-A4B-it-Q4_K_M.gguf --no-download --keep-models
+        command: --model-urls https://huggingface.co/lmstudio-community/gemma-4-26B-A4B-it-GGUF/resolve/f6e6747823b2912661935db7e0009287c4838073/gemma-4-26B-A4B-it-Q4_K_M.gguf --no-download --keep-models
         artifacts:
           - id: llm_v2_gemma_4_26b_a4b
-            url: https://cdn.sparecores.net/models/gguf/gemma-4-26b-a4b-it/llama-b13326/e6ae9bafe562/gemma-4-26B-A4B-it-Q4_K_M.gguf
+            url: https://huggingface.co/lmstudio-community/gemma-4-26B-A4B-it-GGUF/resolve/f6e6747823b2912661935db7e0009287c4838073/gemma-4-26B-A4B-it-Q4_K_M.gguf
         timeout: 40m
       - name: gemma_4_31b
         command: --model-urls https://huggingface.co/unsloth/gemma-4-31B-it-GGUF/resolve/c1ac76e99d5513b141e8adde7288b85c3f9c32ec/gemma-4-31B-it-Q4_K_M.gguf --no-download --keep-models
