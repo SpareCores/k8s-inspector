@@ -647,8 +647,8 @@ def test_fetcher_service_pod(run, cfg):
     c = spec["containers"][0]
     assert "command" not in c and "args" not in c  # the image's ENTRYPOINT is the idle-priority loop
     assert c["image"] == "ghcr.io/sparecores/fetcher:main@sha256:f"
-    # a limit bounds its page cache and xet's (bounded by the image's HF_XET_* settings, about 0.5 GiB); request 0
-    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}, "limits": {"memory": "1073741824"}}
+    # a limit bounds its page cache and xet's (bounded by the image's settings, 0.5-0.7 GiB anon); request 0
+    assert c["resources"] == {"requests": {"cpu": "1m", "memory": "0"}, "limits": {"memory": "1610612736"}}
     env = {e["name"]: e for e in c["env"]}
     assert json.loads(env["FETCH_QUEUE"]["value"]) == queue
     assert env["FETCH_ATTEMPT"]["value"] == "oci-vm-1-3f9c1a7e-a2"
@@ -683,10 +683,10 @@ def test_memory_cap_reserves_at_most_a_quarter_of_a_small_node_for_the_fetcher(r
         pod = pods.render_step(run, 1, step(container(t)), cfg, fetcher_running=fetcher_running, **kw)
         return int(pod["spec"]["containers"][0]["resources"]["limits"]["memory"])
 
-    # Vultr 1 GiB and 2 GiB nodes (docs/explanation/node-profile.md): 1 GiB of 581 MiB would be negative
+    # Vultr 1 GiB and 2 GiB nodes (docs/explanation/node-profile.md): 1.5 GiB of 581 MiB would be negative
     assert limit(581 * mib) == int(0.85 * (581 * mib - 581 * mib // 4))
     assert limit(1587 * mib) == int(0.85 * (1587 * mib - 1587 * mib // 4))
-    assert limit(8000 * mib) == int(0.85 * (8000 * mib - 1024 * mib))  # a big enough node reserves the full limit
+    assert limit(7500 * mib) == int(0.85 * (7500 * mib - 1536 * mib))  # a big enough node reserves the full limit
     assert limit(581 * mib, fetcher_running=False) == int(0.85 * 581 * mib)
     pod = pods.render_step(run, 1, step(container(t)), cfg, node_name="n", node_allocatable_memory_bytes=0, owner=OWNER)
     assert "limits" not in pod["spec"]["containers"][0]["resources"]  # allocatable unknown: never a limit <= 0

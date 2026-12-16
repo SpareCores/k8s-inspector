@@ -187,7 +187,7 @@ rejected at kubelet admission on a small node ("Pod was rejected: Node didn't ha
 `-4` with the message, like `OutOfcpu` and DiskPressure, so the planner retries it after its wait. Step Pods are
 bound to the node with `nodeName`, so the scheduler does not place them, and the CPU request keeps them Burstable.
 The anchor keeps its 16Mi request. The memory limit of the two capped tasks (`memory_cap`, geekbench and vLLM) is
-`memory_cap` × the node's allocatable memory (minus the fetcher's 1 GiB limit, at most a quarter of the allocatable, while a task with artifacts is not finished,
+`memory_cap` × the node's allocatable memory (minus the fetcher's 1.5 GiB limit, at most a quarter of the allocatable, while a task with artifacts is not finished,
 so the benchmark and the fetcher together stay within what the node can give); a limit above what the node can give is fine, the kubelet admits on
 requests only. A task killed by the OOM killer ends with exit code 137 and `OOMKilled`; under node memory pressure the
 kubelet can instead evict the Pod, which is recorded as `-4` with `EVICTED`.

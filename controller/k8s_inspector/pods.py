@@ -61,17 +61,16 @@ STEP_SLACK = timedelta(minutes=5)
 STEP_VERSION = timedelta(minutes=1)
 STEP_UPLOAD = timedelta(minutes=10)
 ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (sc-run exec --artifact-timeout)
-# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet). Under a cgroup limit xet
-# derives small buffers (64/16/264 MB), but its adaptive download concurrency (up to 64) still drove it to about
-# 470 MiB for the 9 GB phi-4 GGUF at a 512 MiB limit, where it was OOM-killed in the cluster (and about 2 GiB without
-# a cgroup limit). The fetcher image fixes the concurrency at 8 (HF_XET_FIXED_DOWNLOAD_CONCURRENCY), which bounds the
-# anonymous memory regardless of the file size: peak 480 MiB for the 9 GB file and 350 MiB for a 3.9 GB shard, so
-# 1 GiB leaves 2x margin. An unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with the benchmark at its limit
-# the kubelet evicted the benchmark at memory.available < 50Mi. The benchmark's limit (`memory_cap` x allocatable) is
-# computed on the allocatable minus this while a fetcher runs on the node, so both together never exceed the node's
-# allocatable; on a small node only a quarter of the allocatable is reserved (`FETCHER_MAX_NODE_SHARE`). A fetcher
-# image without those settings needs a bigger limit.
-FETCHER_MEMORY_BYTES = 1024 * 1024 * 1024
+# The fetcher Pod's memory limit. It streams downloads to disk with `hf download` (xet), which the fetcher image tunes
+# for speed at a bounded memory (concurrency 32, 256/128/512 MB buffers, MALLOC_ARENA_MAX=2): on AWS the anonymous
+# memory peaked at 0.5 GiB for the 9 GB phi-4 GGUF and 0.7 GiB for the 42 GB llama 70B GGUF, independent of the file
+# size, and the 70B download had no OOM kill at a 1.5 GiB limit (1.54 GiB including page cache, which is reclaimed at
+# the limit). xet's defaults were killed at 512 MiB. An unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with
+# the benchmark at its limit the kubelet evicted the benchmark at memory.available < 50Mi. The benchmark's limit
+# (`memory_cap` x allocatable) is computed on the allocatable minus this while a fetcher runs on the node, so both
+# together never exceed the node's allocatable; on a small node only a quarter of the allocatable is reserved
+# (`FETCHER_MAX_NODE_SHARE`). A fetcher image without those settings needs a bigger limit.
+FETCHER_MEMORY_BYTES = 1536 * 1024 * 1024
 FETCHER_MAX_NODE_SHARE = 4  # the benchmark's limit leaves at most 1/4 of the node's allocatable for the fetcher
 FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
