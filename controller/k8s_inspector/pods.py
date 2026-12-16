@@ -463,9 +463,9 @@ def _step_container(
     if task.shm_gib:
         mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
     resources: dict = {"requests": {"cpu": f"{cpu_millicores}m", "memory": "0"}}
-    if task.memory_cap is not None:
-        if limit := int(task.memory_cap * (allocatable - reserved_memory)):  # 0: allocatable unknown, no limit
-            resources["limits"] = {"memory": str(limit)}
+    limit = int(task.memory_cap * (allocatable - reserved_memory)) if task.memory_cap is not None else 0
+    if limit:  # 0: no cap, or allocatable unknown: no limit
+        resources["limits"] = {"memory": str(limit)}
     if gpu_runtime and gpu_count and single:
         # Extended resources are exclusive: only a single-container step can claim every GPU.
         resources.setdefault("limits", {})["nvidia.com/gpu"] = str(gpu_count)
