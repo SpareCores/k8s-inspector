@@ -661,10 +661,8 @@ def test_fetcher_service_pod(run, cfg):
     assert pod["metadata"]["ownerReferences"][0]["name"] == "run-a1"
     assert pods.pod_cpu_request_millicores(pod) == 1  # counted by the CPU request of the next step Pod
     with pytest.raises(ValueError, match="no digest"):
-        pods.render_service(
-            run, 2, ServiceDef("fetcher", "x/f:main"), queue, cfg, node_name="n", node_allocatable_memory_bytes=1,
-            owner=OWNER,
-        )
+        service = ServiceDef("fetcher", "x/f:main")
+        pods.render_service(run, 2, service, queue, cfg, node_name="n", node_allocatable_memory_bytes=1, owner=OWNER)
 
 
 def test_memory_cap_leaves_room_for_the_fetcher_while_it_runs(run, cfg):
