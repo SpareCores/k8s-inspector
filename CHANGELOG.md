@@ -9,6 +9,12 @@ The fetcher Pod's memory limit is 1.5 GiB (was 512 MiB), and the memory limit of
 - The fetcher was OOM-killed at 512 MiB while downloading a 9 GB model with `hf download` (xet). The fetcher image now tunes xet (concurrency 32, 256/128/512 MB buffers, `MALLOC_ARENA_MAX=2`): 0.5-0.7 GiB anonymous memory for any file size, 550-780 MB/s on AWS, no OOM at a 1.5 GiB limit; the catalogue pins that image's digest (sha256:0fd11185...), so the limit and the image ship together.
 - On a node with artifacts due, geekbench and vllm get less memory limit: on an 8 GiB node (7500 MiB allocatable) geekbench gets about 5069 MiB (5940 MiB with 512 MiB reserved, 6375 MiB without a fetcher). A node with under 6 GiB allocatable runs the fetcher with small xet buffers (concurrency 16, 64/16/264 MB; about 300 MB/s) and a 768 MiB limit, at most half of the allocatable (measured on AWS: 0.25-0.3 GiB anonymous memory for a 9 GB and a 42 GB file, no OOM kill at 768 MiB), so on a 2 GiB node (1587 MiB allocatable) geekbench gets about 696 MiB (914 MiB with 512 MiB reserved) and on a 1 GiB node (581 MiB allocatable) about 247 MiB; there the fetcher gets 290 MiB, which can OOM-kill it, so only the tiniest models download.
 
+New task group `llm_v2`: the llama.cpp benchmark with build `b13326` and the new model lineup of DEV-1297. It adds six tasks and reruns nothing: every existing task hash is unchanged (the six `llm__*` subtasks keep the frozen `:llama-b4753` image).
+
+- Models, smallest first, all plain Q4_K_M: Qwen3.5 0.8B and 9B and Gemma 4 31B (unsloth), our own quantization of Gemma 4 26B-A4B, Qwen4 35B-A3B (ggml-org, 3 split files), Llama 3.3 70B (the same file as `llm`). The tasks are `llm_v2__<model>`; Llama 3.3 70B has results under both `llm__llama_3_3_70b` (b4753) and `llm_v2__llama_3_3_70b` (b13326), which are not comparable.
+- Exit code 5 of the image (the model's files times 1.2 do not fit RAM + VRAM, nothing measured) is a stop code next to 3: the larger models after it are skipped (`-2`).
+- Not final yet: the digest of the `llm_v2` image and the URL of the Gemma 4 26B-A4B file are placeholders, so the task must not be deployed before the sc-images PR (split GGUF support) is merged and both are filled in.
+
 ## 2026-12-15
 
 The fetcher Pod gets a 512 MiB memory limit, and the memory limit of the capped tasks (geekbench, vllm) is `memory_cap` × (allocatable memory - 512 MiB) while a task with artifacts is not finished (DEV-1269). Task hashes are unchanged, so nothing reruns.

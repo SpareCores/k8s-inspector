@@ -18,6 +18,7 @@ GROUP_HASHES = json.loads((FIXTURES / "group_hashes.json").read_text())["hashes"
 NOT_PORTED = {"timing"}
 NEW_TASKS = {"gpu_facts"}
 GROUPS = {"llm", "vllm"}  # legacy tasks that are task groups now: their legacy hashes are the monolithic ones
+NEW_GROUPS = {"llm_v2"}  # groups that no legacy task ever had
 SUBTASKS = {t.name for t in tasks.all_tasks() if t.group}
 
 
@@ -35,7 +36,7 @@ def node(*, gpu: bool) -> NodeFacts:
 def test_every_legacy_task_is_ported():
     names = {task.name for task in tasks.all_tasks()}
     assert names == (LEGACY_HASHES.keys() - NOT_PORTED - GROUPS) | NEW_TASKS | SUBTASKS
-    assert {t.group for t in tasks.all_tasks() if t.group} == GROUPS
+    assert {t.group for t in tasks.all_tasks() if t.group} == GROUPS | NEW_GROUPS
 
 
 @pytest.mark.parametrize("name", sorted(LEGACY_HASHES.keys() - NOT_PORTED - GROUPS))
@@ -88,7 +89,7 @@ def test_catalogue_facts_ported():
     assert tasks.get_task("llm__phi_4").timeout == timedelta(minutes=40)
     assert tasks.get_task("pgbench_postgres_ro_durable").collect == ("/tmp/pg-server.log:postgres.log",)
     assert "huggingface" in tasks.get_task("llm__phi_4").secrets
-    assert not any("huggingface" in task.secrets for task in tasks.all_tasks() if task.group not in GROUPS)
+    assert not any("huggingface" in task.secrets for task in tasks.all_tasks() if task.group not in GROUPS | NEW_GROUPS)
     assert {t.name for t in tasks.all_tasks() if t.gpu} == {"nvidia_smi", "gpu_facts", "nvbandwidth"}
 
 
@@ -318,6 +319,26 @@ def test_catalogue_groups_cover_the_models_of_the_monolithic_images():
     assert tasks.get_setup("vllm").command == "--probe-only --plan-only" and tasks.get_setup("llm") is None
 
 
+def test_llm_v2_runs_the_new_lineup_in_ascending_size_order():
+    v2 = [t for t in tasks.all_tasks() if t.group == "llm_v2"]
+    assert [t.name for t in v2] == [
+        f"llm_v2__{n}"
+        for n in ("qwen3_5_0_8b", "qwen3_5_9b", "gemma_4_26b_a4b", "gemma_4_31b", "qwen4_35b_a3b", "llama_3_3_70b")
+    ]
+    assert all(t.stop_codes == (3, 5) and t.image.endswith(":llama-b13326") for t in v2)
+    assert all(t.command.endswith("--no-download --keep-models") for t in v2)
+    assert all(t.command.split()[0] == "--model-urls" and t.command.split()[1] == t.artifacts[0].url for t in v2)
+    qwen4 = tasks.get_task("llm_v2__qwen4_35b_a3b")
+    assert [a.url.rsplit("-", 3)[-3:] for a in qwen4.artifacts] == [
+        ["00001", "of", "00003.gguf"],
+        ["00002", "of", "00003.gguf"],
+        ["00003", "of", "00003.gguf"],
+    ]
+    assert len({a.url.rsplit("-", 3)[0] for a in qwen4.artifacts}) == 1  # parts of one model in one revision
+    # the same file and artifact id as the llm task, so a node downloads it once
+    assert tasks.get_task("llm_v2__llama_3_3_70b").artifacts == tasks.get_task("llm__llama_3_3_70b").artifacts
+
+
 def test_model_names_stop_at_the_next_flag():
     task = replace(tasks.get_task("llm__phi_4"), command="--model-urls https://h/a/x.gguf --no-download --keep-models")
     assert tasks.model_names(task) >= {"x.gguf"} and "--no-download" not in tasks.model_names(task)
@@ -327,7 +348,8 @@ def test_model_names_stop_at_the_next_flag():
 
 def test_artifact_ids_are_unique_across_the_catalogue(tmp_path):
     ids = [a.id for t in tasks.all_tasks() for a in t.artifacts]
-    assert len(ids) == len(set(ids)) == 12 and "llm_phi_4" in ids and "vllm_phi_4" in ids
+    assert len(set(ids)) == 19 and "llm_phi_4" in ids and "vllm_phi_4" in ids
+    assert ids.count("llm_llama_3_3_70b") == 2  # llm and llm_v2 share the file of Llama 3.3 70B
     clash = GROUP.replace("id: big", "id: small")
     with pytest.raises(ValueError, match="two different artifacts"):
         load_group(tmp_path, clash)
