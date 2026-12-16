@@ -367,7 +367,9 @@ tasks:
   # lineups keep their own subtask keys: llama 3.3 70B runs in both). Plain Q4_K_M files in ascending size; the largest
   # model (Qwen4) is split into 3 GGUF files, one artifact per part, and the first part is the model URL. A model
   # that does not fit RAM + VRAM exits with 5 (the image's fit check), which skips the larger models like 3 does.
-  # Llama 3.3 70B shares the artifact of `llm` (same id and URL), so a node holds the file once.
+  # Llama 3.3 70B shares the artifact of `llm` (same id and URL), so a node holds the file once. llm_v2 runs before llm
+  # (priority 12.5 < 13): the other way round, the 70B that llm fetches early stays held until llm_v2's last subtask and
+  # the fetcher counts it as releasable for Qwen4 (needs ~52 GB), which stalls on nodes with 68-95 GB of /models.
   # PLACEHOLDER: the image digest, until the sc-images PR with multi-part support is merged and published.
   # Gemma 4 26B-A4B is our own quantization on the CDN (sha256 e6ae9bafe5624ab8..., 16,796,017,216 bytes).
   - name: llm_v2
@@ -375,7 +377,7 @@ tasks:
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000  # PLACEHOLDER
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
-    priority: 13
+    priority: 12.5  # before llm (13): see the shared 70B artifact above
     models_cache: true
     secrets: [sentinel, huggingface]
     stop_codes: [3, 5]

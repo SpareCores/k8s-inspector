@@ -71,7 +71,7 @@ model (`vllm__smol_135m`, `vllm__qwen_0_5b`, `vllm__gemma_2b`, `vllm__llama_8b`,
 their own results: `llm__llama_3_3_70b` (build `b4753`) and `llm_v2__llama_3_3_70b` (build `b13326`) are two tasks with
 two hashes and two result folders. Every model is a plain Q4_K_M file. Qwen4 is split into 3 GGUF files: the subtask has
 one `url` artifact per part (the fetcher downloads all three) and `--model-urls` gets the URL of the first part, from which
-the image derives the others. Llama 3.3 70B has the same artifact (id and URL) as in `llm`, so a node downloads it once. The
+the image derives the others. Llama 3.3 70B has the same artifact (id and URL) as in `llm`, so a node downloads it once; `llm_v2` has priority 12.5 and runs before `llm` (13), so that the shared file is not held by `llm` while Qwen4 needs the disk. The
 image skips a model whose files times 1.2 do not fit RAM + VRAM with exit code `5`, a stop code in this group.
 
 | Key | Meaning |

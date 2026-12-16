@@ -208,6 +208,14 @@ def test_every_catalogue_image_has_a_digest():
             assert tasks.image_ref(task, image if task.images else None).startswith(f"{image}@sha256:")
 
 
+def test_no_placeholder_digest():
+    """An all-zero digest is the placeholder of an image that is not published yet (llm_v2 until sc-images#71 is
+    merged and built); it must be replaced by `scripts/refresh_digests.py` before the catalogue ships."""
+    for task in tasks.all_tasks():
+        for digest in (task.digest, *task.image_digests.values()):
+            assert digest is None or set(digest.removeprefix("sha256:")) != {"0"}, f"{task.name}: placeholder digest"
+
+
 def test_load_catalogue_rejects_duplicate_yaml_keys(tmp_path):
     catalogue = tmp_path / "tasks.yaml"
     catalogue.write_text(
@@ -326,6 +334,8 @@ def test_llm_v2_runs_the_new_lineup_in_ascending_size_order():
         for n in ("qwen3_5_0_8b", "qwen3_5_9b", "gemma_4_26b_a4b", "gemma_4_31b", "qwen4_35b_a3b", "llama_3_3_70b")
     ]
     assert all(t.stop_codes == (3, 5) and t.image.endswith(":llama-b13326") for t in v2)
+    # llm_v2 runs before llm, so the Llama 3.3 70B file they share is not held by llm while Qwen4 needs the disk
+    assert v2[0].priority < tasks.get_task("llm__llama_3_3_70b").priority
     assert all(t.command.endswith("--no-download --keep-models") for t in v2)
     assert all(t.command.split()[0] == "--model-urls" and t.command.split()[1] == t.artifacts[0].url for t in v2)
     qwen4 = tasks.get_task("llm_v2__qwen4_35b_a3b")
