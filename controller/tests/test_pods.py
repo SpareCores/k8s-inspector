@@ -639,7 +639,9 @@ def test_anchor_deadline_counts_the_setup_once_per_ladder_image(cfg):
 
 def test_fetcher_service_pod(run, cfg):
     queue = [{"seq": 1, "holder": "llm__phi_4", "artifact": {"id": "phi_4", "url": "https://h/phi-4-q4.gguf"}}]
-    pod = pods.render_service(run, 2, SERVICE, queue, cfg, node_name="n", owner=OWNER)
+    pod = pods.render_service(
+        run, 2, SERVICE, queue, cfg, node_name="n", node_allocatable_memory_bytes=8 * 1024**3, owner=OWNER
+    )
     assert pod["metadata"]["name"] == "oci-vm-1-3f9c1a7e-a2-svc-fetcher"
     assert pod["metadata"]["labels"]["inspector.sparecores.com/role"] == "service"
     spec = pod["spec"]
@@ -659,7 +661,10 @@ def test_fetcher_service_pod(run, cfg):
     assert pod["metadata"]["ownerReferences"][0]["name"] == "run-a1"
     assert pods.pod_cpu_request_millicores(pod) == 1  # counted by the CPU request of the next step Pod
     with pytest.raises(ValueError, match="no digest"):
-        pods.render_service(run, 2, ServiceDef("fetcher", "x/f:main"), queue, cfg, node_name="n", owner=OWNER)
+        pods.render_service(
+            run, 2, ServiceDef("fetcher", "x/f:main"), queue, cfg, node_name="n", node_allocatable_memory_bytes=1,
+            owner=OWNER,
+        )
 
 
 def test_memory_cap_leaves_room_for_the_fetcher_while_it_runs(run, cfg):
@@ -674,20 +679,39 @@ def test_memory_cap_leaves_room_for_the_fetcher_while_it_runs(run, cfg):
     assert limit(fetcher_running=True) == str(int(0.85 * (8_000_000_000 - pods.FETCHER_MEMORY_BYTES)))
 
 
-def test_memory_cap_reserves_at_most_a_quarter_of_a_small_node_for_the_fetcher(run, cfg):
+def test_a_small_node_gets_a_small_fetcher_and_the_benchmark_keeps_its_share(run, cfg):
     t = task("geekbench", memory_cap=0.85)
     mib = 1024 * 1024
 
-    def limit(allocatable, fetcher_running=True):
+    def fetcher(allocatable):
+        kw = {"node_name": "n", "node_allocatable_memory_bytes": allocatable, "owner": OWNER}
+        pod = pods.render_service(run, 2, SERVICE, [], cfg, **kw)
+        c = pod["spec"]["containers"][0]
+        env = {e["name"]: e["value"] for e in c["env"] if "value" in e and e["name"].startswith("HF_XET")}
+        return int(c["resources"]["limits"]["memory"]), env
+
+    def benchmark(allocatable, fetcher_running=True):
         kw = {"node_name": "n", "node_allocatable_memory_bytes": allocatable, "owner": OWNER}
         pod = pods.render_step(run, 1, step(container(t)), cfg, fetcher_running=fetcher_running, **kw)
         return int(pod["spec"]["containers"][0]["resources"]["limits"]["memory"])
 
-    # Vultr 1 GiB and 2 GiB nodes (docs/explanation/node-profile.md): 1.5 GiB of 581 MiB would be negative
-    assert limit(581 * mib) == int(0.85 * (581 * mib - 581 * mib // 4))
-    assert limit(1587 * mib) == int(0.85 * (1587 * mib - 1587 * mib // 4))
-    assert limit(7500 * mib) == int(0.85 * (7500 * mib - 1536 * mib))  # a big enough node reserves the full limit
-    assert limit(581 * mib, fetcher_running=False) == int(0.85 * 581 * mib)
+    small = pods.FETCHER_SMALL_MEMORY_BYTES
+    # Vultr 1 GiB (581 MiB allocatable): half of the node, below the measured use, only the tiniest models fit
+    assert fetcher(581 * mib) == (581 * mib // 2, pods.FETCHER_SMALL_ENV)
+    assert benchmark(581 * mib) == int(0.85 * (581 * mib - 581 * mib // 2))
+    # Vultr 2 GiB (1587 MiB allocatable): the small fetcher's measured limit
+    assert fetcher(1587 * mib) == (small, pods.FETCHER_SMALL_ENV)
+    assert benchmark(1587 * mib) == int(0.85 * (1587 * mib - small))
+    assert small + benchmark(1587 * mib) < 1587 * mib
+    # 8 GiB (7500 MiB allocatable) and larger: the image's tuned settings (no overrides) and the full 1.5 GiB
+    assert fetcher(7500 * mib) == (1536 * mib, {})
+    assert benchmark(7500 * mib) == int(0.85 * (7500 * mib - 1536 * mib))
+    assert fetcher(512 * 1024 * mib) == (1536 * mib, {})
+    # the threshold is the only rule: just below it small, from it on full
+    assert fetcher(pods.FETCHER_SMALL_NODE_BYTES - 1)[1] == pods.FETCHER_SMALL_ENV
+    assert fetcher(pods.FETCHER_SMALL_NODE_BYTES) == (1536 * mib, {})
+    assert benchmark(581 * mib, fetcher_running=False) == int(0.85 * 581 * mib)
+    assert fetcher(0) == (1536 * mib, {})  # allocatable unknown: the full configuration
     pod = pods.render_step(run, 1, step(container(t)), cfg, node_name="n", node_allocatable_memory_bytes=0, owner=OWNER)
     assert "limits" not in pod["spec"]["containers"][0]["resources"]  # allocatable unknown: never a limit <= 0
 

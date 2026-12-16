@@ -68,10 +68,22 @@ ARTIFACT_WAIT = timedelta(hours=2)  # how long a task waits for its artifacts (s
 # the limit). xet's defaults were killed at 512 MiB. An unlimited fetcher cached 1.27 GiB on an 8 GiB node, and with
 # the benchmark at its limit the kubelet evicted the benchmark at memory.available < 50Mi. The benchmark's limit
 # (`memory_cap` x allocatable) is computed on the allocatable minus this while a fetcher runs on the node, so both
-# together never exceed the node's allocatable; on a small node only a quarter of the allocatable is reserved
-# (`FETCHER_MAX_NODE_SHARE`). A fetcher image without those settings needs a bigger limit.
+# together never exceed the node's allocatable.
+# A node with under 6 GiB allocatable (`FETCHER_SMALL_NODE_BYTES`) cannot give the benchmark its share and 1.5 GiB, so
+# its fetcher runs with small xet buffers and a smaller limit (`FETCHER_SMALL_*`; measured on AWS: 0.25-0.3 GiB
+# anonymous memory, no OOM kill at 768 MiB for the 9 GB and the 42 GB GGUFs), at
+# most half of the allocatable (`FETCHER_MAX_NODE_SHARE`). On the smallest nodes (581 MiB allocatable) that is less
+# than the measured use: the fetcher may be OOM-killed (and recreated) there, only the tiniest models download.
 FETCHER_MEMORY_BYTES = 1536 * 1024 * 1024
-FETCHER_MAX_NODE_SHARE = 4  # the benchmark's limit leaves at most 1/4 of the node's allocatable for the fetcher
+FETCHER_SMALL_NODE_BYTES = 6 * 1024**3
+FETCHER_SMALL_MEMORY_BYTES = 768 * 1024 * 1024
+FETCHER_MAX_NODE_SHARE = 2  # on a small node the fetcher gets at most 1/2 of the allocatable
+FETCHER_SMALL_ENV = {  # override the image's ENV (256/128/512 MB buffers, concurrency 32); about 300 MB/s
+    "HF_XET_FIXED_DOWNLOAD_CONCURRENCY": "16",
+    "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_SIZE": "64mb",
+    "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_PERFILE_SIZE": "16mb",
+    "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_LIMIT": "264mb",
+}
 FETCH_DIR = "/models/.fetch"  # the fetcher protocol directory, on the shared models hostPath
 ANCHOR_EXTRA = timedelta(hours=1)
 BOOTSTRAP_WAIT_SECONDS = 3600  # the bootstrap of a DBaaS run waits this long for the database to accept connections
@@ -452,8 +464,7 @@ def _step_container(
         mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
     resources: dict = {"requests": {"cpu": f"{cpu_millicores}m", "memory": "0"}}
     if task.memory_cap is not None:
-        reserved = min(reserved_memory, allocatable // FETCHER_MAX_NODE_SHARE)
-        if limit := int(task.memory_cap * (allocatable - reserved)):  # 0: allocatable unknown, no limit
+        if limit := int(task.memory_cap * (allocatable - reserved_memory)):  # 0: allocatable unknown, no limit
             resources["limits"] = {"memory": str(limit)}
     if gpu_runtime and gpu_count and single:
         # Extended resources are exclusive: only a single-container step can claim every GPU.
@@ -509,7 +520,7 @@ def render_step(
     + resource-tracker/nice wrapper + command>]`, `privileged` + `seccompProfile: Unconfined`, requests
     `cpu <cpu_millicores split evenly over the containers>, memory 0` (explicit: no LimitRange default request
     applies), memory limit =
-    `task.memory_cap * (node_allocatable_memory_bytes - min(FETCHER_MEMORY_BYTES, allocatable / 4) while
+    `task.memory_cap * (node_allocatable_memory_bytes - fetcher_memory_bytes(allocatable) while
     `fetcher_running`)` when set and positive (no CPU limits ever), `terminationMessagePolicy:
     File`, env: `TRACKER_*` (project, job name, external run id
     = `run_id`, output path in the spool, `TRACKER_RENICE=19`) + `HF_TOKEN` for llm/vllm only + secrets from
@@ -555,7 +566,7 @@ def render_step(
                     gpu_count=gpu_count,
                     single=single,
                     allocatable=node_allocatable_memory_bytes,
-                    reserved_memory=FETCHER_MEMORY_BYTES if fetcher_running else 0,
+                    reserved_memory=fetcher_memory_bytes(node_allocatable_memory_bytes) if fetcher_running else 0,
                     cpu_millicores=max(CONTAINER_FLOOR_M, max(CPU_FLOOR_M, cpu_millicores) // len(step.containers)),
                     db_secret=db_secret_name(run.name) if c.task.dbaas else None,
                 )
@@ -648,6 +659,17 @@ def _models_volume() -> dict:
     return {"name": "models", "hostPath": {"path": MODELS_DIR, "type": "DirectoryOrCreate"}}
 
 
+def _small_node(allocatable: int) -> bool:
+    return 0 < allocatable < FETCHER_SMALL_NODE_BYTES  # 0: allocatable unknown, the full configuration
+
+
+def fetcher_memory_bytes(allocatable: int) -> int:
+    """The fetcher's memory limit on a node, and what the benchmark's limit leaves free while it runs."""
+    if not _small_node(allocatable):
+        return FETCHER_MEMORY_BYTES
+    return min(FETCHER_SMALL_MEMORY_BYTES, allocatable // FETCHER_MAX_NODE_SHARE)
+
+
 def render_service(
     run: BenchmarkRun,
     attempt: int,
@@ -656,6 +678,7 @@ def render_service(
     cfg: Config,
     *,
     node_name: str,
+    node_allocatable_memory_bytes: int,
     owner: OwnerRef,
 ) -> dict:
     """The Pod of a service (role `service`): a long-lived Pod of the attempt on the anchor's node, owned by the
@@ -663,7 +686,8 @@ def render_service(
     /models, the Secret keys of `service.secrets` and `FETCH_QUEUE` (the ordered `steps.fetch_queue` JSON, the
     controller cannot write the hostPath itself). No `command`: the image's ENTRYPOINT is the loop and runs it at
     idle CPU and disk priority (`chrt --idle`, `ionice -c3`). CPU request 1m, so it takes nothing of the
-    benchmark's share; memory request 0 and limit `FETCHER_MEMORY_BYTES`."""
+    benchmark's share; memory request 0 and limit `fetcher_memory_bytes(node allocatable)`; on a small node the
+    small xet buffer settings (`FETCHER_SMALL_ENV`) too."""
     return {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -688,6 +712,11 @@ def render_service(
                     "env": [
                         {"name": "FETCH_QUEUE", "value": json.dumps(queue, separators=(",", ":"))},
                         {"name": "FETCH_ATTEMPT", "value": anchor_name(run.name, attempt)},
+                        *(
+                            [{"name": k, "value": v} for k, v in FETCHER_SMALL_ENV.items()]
+                            if _small_node(node_allocatable_memory_bytes)
+                            else []
+                        ),
                         *[
                             {
                                 "name": SECRET_ENV[key],
@@ -698,7 +727,7 @@ def render_service(
                     ],
                     "resources": {
                         "requests": {"cpu": "1m", "memory": "0"},
-                        "limits": {"memory": str(FETCHER_MEMORY_BYTES)},
+                        "limits": {"memory": str(fetcher_memory_bytes(node_allocatable_memory_bytes))},
                     },
                     "volumeMounts": [{"name": "models", "mountPath": "/models"}],
                 }

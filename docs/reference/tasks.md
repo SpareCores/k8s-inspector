@@ -169,8 +169,15 @@ The `fetcher` [service](#services) downloads them. The protocol is files under t
   with page cache); xet's defaults were killed at 512 MiB. The page cache of the written files counts in the cgroup and
   is reclaimed at the limit. Without a limit that cache grew to 1.27 GiB on an 8 GiB node and the kubelet evicted the
   benchmark. While a task with artifacts is not finished, the memory limit of a capped task (`memory_cap`) is computed
-  on the node's allocatable memory minus this 1.5 GiB, or minus a quarter of the allocatable on a node with under
-  6 GiB allocatable.
+  on the node's allocatable memory minus the fetcher's limit.
+- **Small nodes.** A node with under 6 GiB allocatable cannot give the benchmark its share and 1.5 GiB, so its fetcher
+  Pod overrides the image's xet settings with small buffers (concurrency 16, 64/16/264 MB) and gets a 768 MiB limit
+  (at most half of the allocatable). On AWS (hf_xet 1.8.2) this peaked at 0.25-0.3 GiB anonymous memory for a 9 GB and a
+  42 GB file and ran without an OOM kill at 768 MiB (the page cache fills the rest and is reclaimed), at about
+  300 MB/s with concurrency 16 (a 9 GB file in 27-30 s; 56-117 MB/s and 190 MB/s for the 42 GB file with concurrency 8).
+  On a 2 GiB node (1587 MiB allocatable) the benchmark's limit is 0.85 × 819 MiB = 696 MiB. On a 1 GiB node (581 MiB
+  allocatable) the fetcher gets 290 MiB, less than it needs: it can be OOM-killed (the controller recreates it) and only
+  the tiniest models download there.
 
 ## Services
 
