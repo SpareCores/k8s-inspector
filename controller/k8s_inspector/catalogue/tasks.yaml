@@ -370,12 +370,11 @@ tasks:
   # Llama 3.3 70B shares the artifact of `llm` (same id and URL), so a node holds the file once. llm_v2 runs before llm
   # (priority 12.5 < 13): the other way round, the 70B that llm fetches early stays held until llm_v2's last subtask and
   # the fetcher counts it as releasable for Qwen4 (needs ~52 GB), which stalls on nodes with 68-95 GB of /models.
-  # PLACEHOLDER: the image digest, until the sc-images PR with multi-part support is merged and published.
   # Gemma 4 26B-A4B is LM Studio's plain Q4_K_M (no imatrix, llama.cpp b10069, 16,796,017,248 bytes): unsloth publishes only UD
   # quants of it and bartowski's use an imatrix.
   - name: llm_v2
     image: ghcr.io/sparecores/benchmark-llm:llama-b13326
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000  # PLACEHOLDER
+    digest: sha256:e488ac038f295d6d731625a9cdb1cd81999e97f82c511f43a504b601957be2be
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
     priority: 12.5  # before llm (13): see the shared 70B artifact above
