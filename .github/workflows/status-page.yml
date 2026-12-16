@@ -52,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:  # builder image from Google's Docker Hub mirror: Docker Hub rejects the hosted runners' login
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - if: github.event_name == 'push' || github.event_name == 'schedule'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -96,6 +98,8 @@ jobs:
           path: digests
           merge-multiple: true
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:  # builder image from Google's Docker Hub mirror: Docker Hub rejects the hosted runners' login
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
