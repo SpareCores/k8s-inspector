@@ -374,7 +374,7 @@ tasks:
   # quants of it and bartowski's use an imatrix.
   - name: llm_v2
     image: ghcr.io/sparecores/benchmark-llm:llama-b13326
-    digest: sha256:e488ac038f295d6d731625a9cdb1cd81999e97f82c511f43a504b601957be2be
+    digest: sha256:13a25039541c65c6e04f42f57cbada45981699a46f85c1b1735ee8f6239c9937
     entrypoint: [/usr/local/bin/resource-tracker, --, /benchmark.py]
     version_command: --version
     priority: 12.5  # before llm (13): see the shared 70B artifact above
